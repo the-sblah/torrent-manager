@@ -65,6 +65,7 @@
         <option value="unregistered">Unregistered</option>
         <option value="cross_seed">Cross-seeded</option>
         <option value="stale">Stale (instance down)</option>
+        <option value="single_tracker">On one tracker only</option>
       </select>
       <span class="chip-filter" id="f-content-group" hidden>
         <span class="label"></span>
@@ -159,6 +160,8 @@
           <tbody></tbody>
         </table></div>
       </div>
+      <div class="card viz" id="coverage-card" hidden></div>
+      <div class="card" id="idle-card" hidden></div>
     </section>
 
     <!-- Content: torrents grouped by the content they carry -->

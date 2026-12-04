@@ -87,6 +87,8 @@ class Filter:
     unregistered: bool | None = None
     cross_seed: bool | None = None
     stale: bool | None = None
+    #: Content carried by exactly one of your trackers.
+    single_tracker: bool | None = None
     ratio_lt: float | None = None
     ratio_gt: float | None = None
     added_before: int | None = None
@@ -144,6 +146,15 @@ class Filter:
             add("t.unregistered = ?", self.unregistered)
         if self.stale is not None:
             add("t.stale = ?", self.stale)
+        if self.single_tracker is not None:
+            op = "IN" if self.single_tracker else "NOT IN"
+            add(
+                f"t.infohash {op} (SELECT ct1.infohash FROM torrent_content ct1 WHERE ct1.layout_key IN ("
+                "SELECT ct2.layout_key FROM torrents t2 "
+                "JOIN torrent_content ct2 ON ct2.infohash = t2.infohash "
+                "WHERE ct2.layout_key <> '' AND t2.tracker_id IS NOT NULL "
+                "GROUP BY ct2.layout_key HAVING COUNT(DISTINCT t2.tracker_id) = 1))"
+            )
         if self.cross_seed is not None:
             op = "IN" if self.cross_seed else "NOT IN"
             add(
@@ -215,6 +226,9 @@ class Filter:
             return False
         if self.stale is not None and self.stale != t.stale:
             return False
+        # single_tracker depends on the other torrents of the content, which
+        # a single row cannot tell; a live update may let a spurious row in
+        # until the next full fetch, the same trade the text query makes.
         if self.cross_seed is not None and self.cross_seed != (t.cross_seed_count > 1):
             return False
         if self.content_key and self.content_key != t.content_key:

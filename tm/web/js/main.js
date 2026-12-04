@@ -114,6 +114,10 @@ async function applyRoute(route) {
   await ensureTorrents();
 
   if (route.view === 'overview') overview.load();
+  if (route.view === 'trackers') {
+    trackersPage.loadCoverage();
+    trackersPage.loadIdle();
+  }
   if (route.view === 'settings') {
     // Each tab loads what it shows, when it is shown. Instances come with
     // the shared reference data, already loaded.

@@ -73,11 +73,13 @@ table.torrents thead th {
   text-overflow: ellipsis;
   user-select: none;
 }
-table.torrents thead th.sortable { cursor: pointer; }
-table.torrents thead th.sortable:hover { color: var(--text); }
-table.torrents thead th[aria-sort] { color: var(--text); }
-table.torrents thead th[aria-sort="ascending"]::after { content: " ▲"; font-size: 9px; }
-table.torrents thead th[aria-sort="descending"]::after { content: " ▼"; font-size: 9px; }
+table.torrents thead th.sortable, table.grid thead th.sortable { cursor: pointer; }
+table.torrents thead th.sortable:hover, table.grid thead th.sortable:hover { color: var(--text); }
+table.torrents thead th[aria-sort], table.grid thead th[aria-sort] { color: var(--text); }
+table.torrents thead th[aria-sort="ascending"]::after,
+table.grid thead th[aria-sort="ascending"]::after { content: " ▲"; font-size: 9px; }
+table.torrents thead th[aria-sort="descending"]::after,
+table.grid thead th[aria-sort="descending"]::after { content: " ▼"; font-size: 9px; }
 
 table.torrents th.num, table.torrents td.num { text-align: right; }
 

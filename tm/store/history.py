@@ -157,9 +157,17 @@ class HistoryQueries(StoreBase):
     # ── Rollups ──────────────────────────────────────────────────────────
 
     async def write_rollups(self) -> None:
-        """Fold current totals into the hourly rollup tables."""
+        """Fold current totals into the hourly rollup tables, and each
+        torrent's counters into today's daily reading."""
         hour = (now() // 3600) * 3600
         async with self.transaction() as conn:
+            await conn.execute(
+                """INSERT INTO torrent_daily (instance_id, infohash, day, uploaded, downloaded)
+                   SELECT instance_id, infohash, ?, uploaded, downloaded FROM torrents WHERE 1
+                   ON CONFLICT(instance_id, infohash, day) DO UPDATE SET
+                       uploaded=excluded.uploaded, downloaded=excluded.downloaded""",
+                ((hour // 86400) * 86400,),
+            )
             for scope, column in (("instance", "instance_id"), ("tracker", "tracker_id")):
                 # The scope and column are from this fixed tuple, never from
                 # a caller, which is why interpolating them is safe here.
@@ -234,7 +242,7 @@ class HistoryQueries(StoreBase):
         if row is not None:
             (
                 out.torrents,
-                out.size_bytes,
+                _,
                 out.uploaded,
                 out.downloaded,
                 out.up_speed,
@@ -242,6 +250,7 @@ class HistoryQueries(StoreBase):
                 out.unregistered,
                 out.stale,
             ) = row
+        out.size_bytes = await self.disk_bytes()
 
         for column, target in (("state_group", out.by_group), ("risk", out.by_risk)):
             for key, count in await self.fetch_all(
@@ -265,6 +274,23 @@ class HistoryQueries(StoreBase):
         out.trackers = int(await self.fetch_value("SELECT COUNT(*) FROM trackers", default=0))
         return out
 
+    async def disk_bytes(self) -> int:
+        """What the torrents occupy on disk, each content counted once.
+
+        Cross-seeds of one file are hardlinks to the same data, so summing
+        torrent sizes counts it once per tracker. Torrents the content scan
+        has not keyed yet still count, each on its own, until it has.
+        """
+        value = await self.fetch_value(
+            """SELECT COALESCE(SUM(size), 0) FROM (
+                   SELECT MAX(t.size) AS size
+                   FROM torrents t
+                   LEFT JOIN torrent_content ct ON ct.infohash = t.infohash
+                   GROUP BY CASE WHEN COALESCE(ct.layout_key, '') = ''
+                                 THEN t.infohash ELSE ct.layout_key END)"""
+        )
+        return int(value or 0)
+
     async def database_size(self) -> int:
         """The database file size in bytes, for metrics and doctor."""
         pages = int(await self.fetch_value("PRAGMA page_count", default=0))
@@ -285,6 +311,7 @@ class HistoryQueries(StoreBase):
         for table, column, cutoff in (
             ("torrent_samples", "bucket", current - retain_samples),
             ("rollup_hourly", "hour", current - retain_rollups),
+            ("torrent_daily", "day", current - retain_rollups),
             ("audit_log", "at", current - retain_audit),
             ("sessions", "expires_at", current),
         ):
@@ -301,6 +328,15 @@ class HistoryQueries(StoreBase):
         # where the orphans go.
         out["torrent_content"] = await self.prune_orphan_content()
         out["content_drafts"] = await self.prune_orphan_drafts()
+
+        out["torrent_daily"] += await self.execute(
+            """DELETE FROM torrent_daily WHERE NOT EXISTS (
+                   SELECT 1 FROM torrents t
+                   WHERE t.instance_id = torrent_daily.instance_id
+                     AND t.infohash = torrent_daily.infohash)
+               AND day < ?""",
+            (current - retain_audit,),
+        )
 
         # Samples whose torrent is long gone: kept only while the audit
         # window can still explain what happened to it.

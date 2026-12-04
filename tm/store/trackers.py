@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from tm.models import Category, Policy, Torrent, TorrentRef, TorrentTracker, Tracker
@@ -20,6 +20,7 @@ from tm.store.torrents import TORRENT_SELECT, scan_torrent
 
 __all__ = [
     "CategoryUsage",
+    "Coverage",
     "RiskUpdate",
     "TagUsage",
     "TrackerQueries",
@@ -67,6 +68,85 @@ class CategoryUsage:
             "torrents": self.torrents,
             "size_bytes": self.size_bytes,
             "tags": [{"tag": t.tag, "torrents": t.torrents} for t in self.tags],
+        }
+
+
+@dataclass(slots=True)
+class TrackerCoverage:
+    """How much of the scanned content one tracker carries."""
+
+    slug: str
+    name: str
+    contents: int = 0
+    size: int = 0
+    #: Contents no other tracker carries.
+    only_here: int = 0
+    only_here_size: int = 0
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "slug": self.slug,
+            "name": self.name,
+            "contents": self.contents,
+            "size": self.size,
+            "only_here": self.only_here,
+            "only_here_size": self.only_here_size,
+        }
+
+
+@dataclass(slots=True)
+class Coverage:
+    """The library as distinct contents, and which trackers carry each."""
+
+    contents: int = 0
+    size: int = 0
+    #: Contents on no known tracker.
+    untracked: int = 0
+    #: Torrents the content scan has not keyed yet, left out of every figure.
+    unscanned: int = 0
+    trackers: list[TrackerCoverage] = field(default_factory=list)
+    #: overlap[a][b]: contents carried by both a and b, by slug.
+    overlap: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: How many contents are carried by exactly n trackers, by n.
+    spread: dict[int, int] = field(default_factory=dict)
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "contents": self.contents,
+            "size": self.size,
+            "untracked": self.untracked,
+            "unscanned": self.unscanned,
+            "trackers": [t.as_json() for t in self.trackers],
+            "overlap": self.overlap,
+            "spread": {str(n): count for n, count in sorted(self.spread.items())},
+        }
+
+
+@dataclass(slots=True)
+class IdleContent:
+    """A content that uploaded next to nothing over the window."""
+
+    content_key: str
+    name: str
+    size: int
+    uploaded: int
+    torrents: int
+    trackers: list[str]
+    #: Some torrent of it still owes its tracker seeding.
+    obligation: bool
+    #: Every torrent carrying it, so the UI can act on the content.
+    refs: list[TorrentRef] = field(default_factory=list)
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "content_key": self.content_key,
+            "name": self.name,
+            "size": self.size,
+            "uploaded": self.uploaded,
+            "torrents": self.torrents,
+            "trackers": self.trackers,
+            "obligation": self.obligation,
+            "refs": [r.model_dump() for r in self.refs],
         }
 
 
@@ -224,6 +304,118 @@ class TrackerQueries(StoreBase):
         self.bump_revision()
 
     # ── Hosts ────────────────────────────────────────────────────────────
+
+    async def coverage(self) -> Coverage:
+        """Count the library by content rather than by torrent.
+
+        One file on disk is often seeded by several torrents, one per
+        tracker; the content key is what says they are the same thing, so
+        a content is counted once however many torrents carry it.
+        """
+        rows = await self.fetch_all(
+            """SELECT COALESCE(ct.layout_key,''), COALESCE(k.slug,''), COALESCE(k.name,''), t.size
+               FROM torrents t
+               LEFT JOIN torrent_content ct ON ct.infohash = t.infohash
+               LEFT JOIN trackers k ON k.id = t.tracker_id"""
+        )
+        out = Coverage()
+        carriers: dict[str, set[str]] = {}
+        sizes: dict[str, int] = {}
+        names: dict[str, str] = {}
+        for key, slug, name, size in rows:
+            if not key:
+                out.unscanned += 1
+                continue
+            sizes[key] = max(sizes.get(key, 0), size)
+            held = carriers.setdefault(key, set())
+            if slug:
+                held.add(slug)
+                names[slug] = name or slug
+
+        by_slug = {slug: TrackerCoverage(slug=slug, name=name) for slug, name in names.items()}
+        out.overlap = {a: dict.fromkeys(names, 0) for a in names}
+        for key, held in carriers.items():
+            out.contents += 1
+            out.size += sizes[key]
+            out.spread[len(held)] = out.spread.get(len(held), 0) + 1
+            if not held:
+                out.untracked += 1
+            for slug in held:
+                entry = by_slug[slug]
+                entry.contents += 1
+                entry.size += sizes[key]
+                if len(held) == 1:
+                    entry.only_here += 1
+                    entry.only_here_size += sizes[key]
+                for other in held:
+                    out.overlap[slug][other] += 1
+        out.trackers = sorted(by_slug.values(), key=lambda t: (-t.contents, t.name.lower()))
+        return out
+
+    async def idle_contents(
+        self, window: int, threshold: float = 0.01
+    ) -> tuple[list[IdleContent], int, int]:
+        """Contents held for longer than the window that uploaded less than
+        ``threshold`` of their size during it, largest first; with how many
+        contents were measured and their total size.
+
+        Upload is the growth of each torrent's counter across its daily
+        readings in the window, summed over every torrent of the content: a file seeded
+        through four trackers earns through all four.
+        """
+        since = now() - window
+        grown = {
+            (row[0], row[1]): row[2]
+            for row in await self.fetch_all(
+                """SELECT instance_id, infohash, MAX(uploaded) - MIN(uploaded)
+                   FROM torrent_daily WHERE day >= ?
+                   GROUP BY instance_id, infohash""",
+                ((since // 86400) * 86400,),
+            )
+        }
+        rows = await self.fetch_all(
+            """SELECT t.instance_id, t.infohash, COALESCE(ct.layout_key, ''), t.name, t.size,
+                      t.added_on, t.risk, COALESCE(k.name, '')
+               FROM torrents t
+               LEFT JOIN torrent_content ct ON ct.infohash = t.infohash
+               LEFT JOIN trackers k ON k.id = t.tracker_id"""
+        )
+        groups: dict[str, IdleContent] = {}
+        oldest: dict[str, int] = {}
+        for instance_id, infohash, key, name, size, added_on, risk, tracker in rows:
+            group_key = key or f"{instance_id}:{infohash}"
+            entry = groups.get(group_key)
+            if entry is None:
+                entry = groups[group_key] = IdleContent(
+                    content_key=key,
+                    name=name,
+                    size=0,
+                    uploaded=0,
+                    torrents=0,
+                    trackers=[],
+                    obligation=False,
+                )
+                oldest[group_key] = added_on
+            entry.size = max(entry.size, size)
+            entry.uploaded += grown.get((instance_id, infohash), 0)
+            entry.torrents += 1
+            entry.refs.append(TorrentRef(instance=instance_id, hash=infohash))
+            if tracker and tracker not in entry.trackers:
+                entry.trackers.append(tracker)
+            entry.obligation = entry.obligation or risk not in ("", "none")
+            oldest[group_key] = min(oldest[group_key], added_on)
+
+        idle = [
+            g
+            for key, g in groups.items()
+            if g.size > 0 and g.uploaded < threshold * g.size and oldest[key] <= since
+        ]
+        idle.sort(key=lambda g: -g.size)
+        return idle, len(groups), sum(g.size for g in groups.values())
+
+    async def daily_history_since(self) -> int:
+        """The first day with a daily reading, or 0 when there is none."""
+        return int(await self.fetch_value("SELECT COALESCE(MIN(day), 0) FROM torrent_daily") or 0)
 
     async def add_tracker_host(self, tracker_id: int, host: str) -> None:
         """Bind an announce host to a tracker.

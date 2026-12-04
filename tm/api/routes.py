@@ -355,6 +355,36 @@ async def list_trackers(deps: DepsDep) -> dict[str, Any]:
     return items([t.model_dump() for t in await deps.store.list_trackers()])
 
 
+@read.get("/coverage")
+async def coverage(deps: DepsDep) -> dict[str, Any]:
+    """The library counted by content, and which trackers carry it."""
+    return (await deps.store.coverage()).as_json()
+
+
+IDLE_WINDOWS = {"14d": 14, "30d": 30, "90d": 90}
+
+
+@read.get("/idle")
+async def idle(request: Request, deps: DepsDep) -> dict[str, Any]:
+    """Contents that uploaded under 1% of their size over the window."""
+    key = request.query_params.get("window") or "14d"
+    if key not in IDLE_WINDOWS:
+        raise ValidationError(f"window must be one of {', '.join(IDLE_WINDOWS)}")
+    window = IDLE_WINDOWS[key] * 86400
+    contents, measured, measured_size = await deps.store.idle_contents(window)
+    first = await deps.store.daily_history_since()
+    return {
+        "window": key,
+        "window_seconds": window,
+        "history_days": max(0, (int(time.time()) - first) // 86400) if first else 0,
+        "contents": measured,
+        "size": measured_size,
+        "idle": len(contents),
+        "idle_size": sum(c.size for c in contents),
+        "items": [c.as_json() for c in contents],
+    }
+
+
 @write.post("/trackers", status_code=201)
 async def create_tracker(body: TrackerBody, deps: DepsDep) -> dict[str, Any]:
     slug = slugify(body.slug or body.name)
