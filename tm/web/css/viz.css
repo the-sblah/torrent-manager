@@ -312,3 +312,18 @@
 .ratio-key .needs { color: var(--text); font-weight: 600; }
 .chart .series.hovered .multi-line { stroke-width: 3.25; }
 .chart .series.hovered .multi-dot { r: 4.5; }
+
+/* ── Trackers that look down ─────────────────────────────────────────── */
+
+.down-trackers { display: grid; gap: var(--sp-2); margin-bottom: var(--sp-4); }
+.down-tracker {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius-lg);
+  background: var(--danger-soft);
+}
+.down-tracker b { color: var(--danger); }

@@ -29,7 +29,7 @@ __all__ = [
 TRACKER_SELECT = """
     SELECT k.id, k.slug, k.name, k.site_url, k.prowlarr_id, k.prowlarr_synced,
            p.min_seed_time_s, p.min_ratio, p.hnr_window_s, p.target_ratio,
-           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,'')
+           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,''), k.failing_since
     FROM trackers k
     LEFT JOIN tracker_policies p ON p.tracker_id = k.id"""
 
@@ -87,6 +87,7 @@ def scan_tracker(row: sqlite3.Row) -> Tracker:
         site_url=row[3] or "",
         prowlarr_id=row[4] or 0,
         prowlarr_synced=bool(row[5]),
+        failing_since=row[13] or 0,
     )
     tracker.policy = Policy(
         min_seed_time=row[6],
@@ -224,6 +225,19 @@ class TrackerQueries(StoreBase):
         self.bump_revision()
 
     # ── Hosts ────────────────────────────────────────────────────────────
+
+    async def set_trackers_failing_since(self, by_prowlarr_id: dict[int, int]) -> None:
+        """Record Prowlarr's view of indexer health on every synced tracker:
+        the first-failure epoch for those failing, 0 for the rest."""
+        async with self.transaction() as conn:
+            await conn.execute(
+                "UPDATE trackers SET failing_since = 0 WHERE prowlarr_id > 0 AND failing_since <> 0"
+            )
+            await conn.executemany(
+                "UPDATE trackers SET failing_since = ? WHERE prowlarr_id = ?",
+                [(since, prowlarr_id) for prowlarr_id, since in by_prowlarr_id.items()],
+            )
+        self.bump_revision()
 
     async def add_tracker_host(self, tracker_id: int, host: str) -> None:
         """Bind an announce host to a tracker.

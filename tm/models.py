@@ -440,6 +440,8 @@ class Tracker(APIModel):
     prowlarr_synced: bool = False
     hosts: list[str] = omit_empty(factory=list)
     policy: Policy | None = omit_empty(None)
+    # When Prowlarr first saw its indexer fail; 0 while healthy.
+    failing_since: int = omit_empty(0)
 
     # Aggregates.
     torrents: int = 0

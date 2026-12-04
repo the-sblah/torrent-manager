@@ -295,6 +295,24 @@ class Client:
             )
         return out
 
+    async def failing_since(self) -> dict[int, int]:
+        """Indexers Prowlarr currently records as failing, by id, with the
+        epoch of their first failure in the current run of failures."""
+        raw = self._json(await self._get("indexerstatus"), "indexer status")
+        if not isinstance(raw, list):
+            raise ProwlarrError("prowlarr: decoding indexer status: expected an array")
+        out: dict[int, int] = {}
+        for entry in raw:
+            stamp = entry.get("initialFailure") or entry.get("mostRecentFailure")
+            if not stamp:
+                continue
+            try:
+                when = datetime.fromisoformat(str(stamp).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            out[int(entry.get("indexerId") or 0)] = int(when.timestamp())
+        return out
+
     async def search(self, request: SearchRequest) -> list[Release]:
         params: list[tuple[str, str]] = [
             ("query", request.query),

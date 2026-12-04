@@ -48,9 +48,16 @@ def indexer(
 class FakeProwlarr:
     """Answers the two endpoints the service uses."""
 
-    def __init__(self, indexers: list[dict], releases: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        indexers: list[dict],
+        releases: list[dict] | None = None,
+        status: list[dict] | None = None,
+    ) -> None:
         self.indexers = indexers
         self.releases = releases or []
+        #: None answers 500, as an older or broken Prowlarr might.
+        self.status: list[dict] | None = status if status is not None else []
         self.requests: list[httpx.Request] = []
 
     def transport(self) -> httpx.MockTransport:
@@ -61,6 +68,10 @@ class FakeProwlarr:
                 return httpx.Response(200, json=[])
             if path.endswith("/indexer"):
                 return httpx.Response(200, json=self.indexers)
+            if path.endswith("/indexerstatus"):
+                if self.status is None:
+                    return httpx.Response(500, text="boom")
+                return httpx.Response(200, json=self.status)
             if path.endswith("/search"):
                 return httpx.Response(200, json=self.releases)
             return httpx.Response(404, text="nope")
@@ -422,3 +433,38 @@ async def test_results_are_cached_between_identical_searches(
     await service.search(SearchRequest(query="Some"))
     await service.search(SearchRequest(query="Some"))
     assert len([r for r in fake.requests if r.url.path.endswith("/search")]) == 1
+
+
+# ── Indexer health ───────────────────────────────────────────────────────
+
+
+async def test_sync_records_when_a_failing_indexer_started_failing(
+    configured: Store, monkeypatch
+) -> None:
+    fake = FakeProwlarr(
+        [indexer(1, "Alpha"), indexer(2, "Beta")],
+        status=[{"indexerId": 2, "initialFailure": "2026-11-28T21:38:49Z"}],
+    )
+    service = Service(configured)
+    patched(service, fake, monkeypatch)
+    await service.sync()
+
+    by_name = {k.name: k for k in await configured.list_trackers()}
+    assert by_name["Alpha"].failing_since == 0
+    assert by_name["Beta"].failing_since == 1795901929
+
+    fake.status = []
+    await service.sync()
+    assert all(k.failing_since == 0 for k in await configured.list_trackers())
+
+
+async def test_unreadable_indexer_status_does_not_fail_the_sync(
+    configured: Store, monkeypatch
+) -> None:
+    fake = FakeProwlarr([indexer(1, "Alpha")], status=None)
+    service = Service(configured)
+    patched(service, fake, monkeypatch)
+    result = await service.sync()
+
+    assert result.ok
+    assert [k.name for k in await configured.list_trackers()] == ["Alpha"]

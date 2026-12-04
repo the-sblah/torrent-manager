@@ -265,6 +265,12 @@ class Service:
         client = await self._client()
         try:
             indexers = await client.indexers()
+            try:
+                failing = await client.failing_since()
+            except Exception as err:
+                # Health is a hint on top of the sync, never a reason to fail it.
+                self._log.warning("could not read prowlarr indexer status", error=str(err))
+                failing = None
         except Exception as err:
             metrics.prowlarr_up.set(0)
             await self.store.set_prowlarr_sync_result(str(err))
@@ -299,6 +305,9 @@ class Service:
                     prowlarr_id=indexer.id,
                     error=str(err),
                 )
+
+        if failing is not None:
+            await self.store.set_trackers_failing_since(failing)
 
         # Record the outcome either way, so Settings does not show a stale
         # "last synced" after a run that partly failed.
