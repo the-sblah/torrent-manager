@@ -299,6 +299,8 @@
 .chart .series.strong .multi-line { stroke-width: 2.25; }
 .chart .multi-dot { stroke: var(--viz-surface); stroke-width: 1.5; }
 .chart .multi-point { pointer-events: none; }
+.chart .multi-line.estimate { stroke-dasharray: 4 3; }
+.chart .multi-dot.estimate { fill: var(--viz-surface); stroke-width: 1.5; }
 .chart .multi-point.at, .chart .multi-dot.at { r: 4; stroke: var(--viz-surface); stroke-width: 1.5; }
 .chart-tooltip .row { display: flex; align-items: center; gap: var(--sp-2); font-size: var(--fs-sm); }
 .chart-tooltip .row b { margin-left: auto; font-variant-numeric: tabular-nums; }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import pairwise
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -20,6 +21,7 @@ from tm.models import (
     FIGURES,
     RULE_KINDS,
     RULE_REGEX,
+    RatioEstimate,
     Recipe,
     SiteIdentity,
     TrackerAccount,
@@ -34,7 +36,7 @@ _COLUMNS = """engine, base_url, auth, username, secret_enc, session_enc, enabled
               last_attempt_at, last_success_at, last_error, via_flaresolverr, recipe,
               identity"""
 _STATS = """at, uploaded, downloaded, ratio, required_ratio, buffer, bonus, seeding,
-            leeching, hit_and_runs, user_class"""
+            leeching, hit_and_runs, user_class, manual"""
 
 
 def normalise_site_url(url: str) -> str:
@@ -129,6 +131,7 @@ def _stats(row: Any) -> TrackerStats:
         leeching=row[8],
         hit_and_runs=row[9],
         user_class=row[10] or "",
+        manual=bool(row[11]),
     )
 
 
@@ -307,12 +310,18 @@ class AccountQueries(StoreBase):
         )
         return [int(r[0]) for r in rows]
 
-    async def record_site_stats(self, tracker_id: int, stats: TrackerStats) -> TrackerStats:
+    async def record_site_stats(
+        self, tracker_id: int, stats: TrackerStats, *, from_site: bool = True
+    ) -> TrackerStats:
+        """Store a reading. ``from_site=False`` is one typed in by hand: it
+        says nothing about whether tm can log into the site, so the
+        account's last attempt and error are left as they are."""
         stats.at = stats.at or now()
+        stats.manual = not from_site
         async with self.transaction() as conn:
             await conn.execute(
                 f"""INSERT OR REPLACE INTO tracker_stats (tracker_id, {_STATS})
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     tracker_id,
                     stats.at,
@@ -326,13 +335,15 @@ class AccountQueries(StoreBase):
                     stats.leeching,
                     stats.hit_and_runs,
                     stats.user_class,
+                    int(stats.manual),
                 ),
             )
-            await conn.execute(
-                """UPDATE tracker_accounts SET last_attempt_at = ?, last_success_at = ?,
-                     last_error = '' WHERE tracker_id = ?""",
-                (stats.at, stats.at, tracker_id),
-            )
+            if from_site:
+                await conn.execute(
+                    """UPDATE tracker_accounts SET last_attempt_at = ?, last_success_at = ?,
+                         last_error = '' WHERE tracker_id = ?""",
+                    (stats.at, stats.at, tracker_id),
+                )
         self.bump_revision()
         return stats
 
@@ -368,6 +379,39 @@ class AccountQueries(StoreBase):
                 out.append((row[0], row[1], []))
             out[-1][2].append(_stats(row[2:]))
         return out
+
+    async def tracker_traffic_since(self, tracker_id: int, since: int) -> tuple[int, int]:
+        """Uploaded and downloaded on a tracker's torrents since ``since``,
+        from the hourly rollups. The rollups are running totals, so this
+        sums the rises between hours: a removed torrent or a stats reset
+        lowers the total, and must not be read as negative traffic."""
+        rows = await self.fetch_all(
+            """SELECT uploaded, downloaded FROM rollup_hourly
+               WHERE scope = 'tracker' AND scope_id = ? AND hour >= ? ORDER BY hour""",
+            (tracker_id, (since // 3600) * 3600),
+        )
+        up = down = 0
+        for (prev_up, prev_down), (cur_up, cur_down) in pairwise(rows):
+            up += max(0, cur_up - prev_up)
+            down += max(0, cur_down - prev_down)
+        return up, down
+
+    async def ratio_estimate(self, tracker_id: int, reading: TrackerStats) -> RatioEstimate | None:
+        """Project a hand-typed reading to now; None for a reading read
+        from the site, or one without both volumes to start from."""
+        if not reading.manual or reading.uploaded is None or reading.downloaded is None:
+            return None
+        gained_up, gained_down = await self.tracker_traffic_since(tracker_id, reading.at)
+        uploaded = reading.uploaded + gained_up
+        downloaded = reading.downloaded + gained_down
+        return RatioEstimate(
+            base_at=reading.at,
+            ratio=round(uploaded / downloaded, 3) if downloaded > 0 else None,
+            uploaded=uploaded,
+            downloaded=downloaded,
+            gained_uploaded=gained_up,
+            gained_downloaded=gained_down,
+        )
 
     async def latest_site_stats(self) -> dict[int, TrackerStats]:
         """The newest reading of every tracker that has one."""

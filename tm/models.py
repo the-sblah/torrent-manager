@@ -427,6 +427,21 @@ class TrackerStats(APIModel):
     leeching: int | None = None
     hit_and_runs: int | None = None
     user_class: str = ""
+    # Typed in by hand, not read from the site.
+    manual: bool = omit_empty(False)
+
+
+class RatioEstimate(APIModel):
+    """The ratio now, projected from a hand-typed reading and the traffic
+    tm saw on this tracker's torrents since. Freeleech, bonuses and
+    torrents outside qBittorrent make it drift; a new reading resets it."""
+
+    base_at: int = 0
+    ratio: float | None = None
+    uploaded: int = 0
+    downloaded: int = 0
+    gained_uploaded: int = 0
+    gained_downloaded: int = 0
 
 
 class Tracker(APIModel):
@@ -453,6 +468,7 @@ class Tracker(APIModel):
     # Your account on its site, and the latest reading from it.
     account: TrackerAccount | None = omit_empty(None)
     site_stats: TrackerStats | None = omit_empty(None)
+    ratio_estimate: RatioEstimate | None = omit_empty(None)
 
 
 class Category(APIModel):

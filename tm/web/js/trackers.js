@@ -155,6 +155,16 @@ function usageColumn(usage) {
 
 /** The ratio the tracker's own site reports, with when it was read. */
 export function siteRatio(k) {
+  const e = k.ratio_estimate;
+  if (e && e.ratio !== null && e.ratio !== undefined) {
+    const required = k.site_stats?.required_ratio;
+    return el('span', {
+      class: required && e.ratio < required ? 'badge danger' : '',
+      title: `Estimated from your reading of ${fmt.ago(e.base_at)}`
+        + ` + ${fmt.bytes(e.gained_uploaded)} up / ${fmt.bytes(e.gained_downloaded)} down seen since`
+        + (required ? ` · required ${required}` : ''),
+    }, `≈${e.ratio.toFixed(2)}`);
+  }
   const s = k.site_stats;
   if (!s) {
     return k.account?.last_error

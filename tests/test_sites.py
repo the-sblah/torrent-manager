@@ -29,7 +29,7 @@ from tm.action import Dispatcher
 from tm.api import Deps, create_app
 from tm.cli import EXIT_AUTH, EXIT_CONFIG, _register_subcommands, app
 from tm.config import Config
-from tm.models import Tracker
+from tm.models import Tracker, TrackerStats
 from tm.qbit import Pool
 from tm.sites import SiteError, parse_number, parse_size
 from tm.sites.unit3d import parse_cookie
@@ -1453,3 +1453,55 @@ def test_a_tracker_identity_from_the_command_line(tmp_path) -> None:
     assert "identity:        common" in back and PRESETS["firefox"] in back
     assert tm("tracker", "account", "identity", "u3", "--preset", "opera").exit_code != 0
     assert tm("tracker", "account", "identity", "u3", "--common", "--own").exit_code != 0
+
+
+async def test_a_reading_typed_in_by_hand(api: httpx.AsyncClient, tracker: int) -> None:
+    computed = await api.post(
+        "/api/v1/trackers/site/stats", json={"uploaded": 3 * GIB, "downloaded": 2 * GIB}
+    )
+    assert computed.status_code == 200, computed.text
+    assert computed.json()["ratio"] == 1.5 and computed.json()["at"] > 0
+
+    dated = await api.post(
+        "/api/v1/trackers/site/stats",
+        json={"at": now() - 10 * 86400, "ratio": 0.9, "required_ratio": 0.6},
+    )
+    assert dated.status_code == 200, dated.text
+    history = (await api.get("/api/v1/trackers/site/stats")).json()["items"]
+    assert [h["ratio"] for h in history] == [1.5, 0.9]
+    assert (await api.get("/api/v1/trackers/site")).json()["site_stats"]["ratio"] == 1.5
+
+    for bad in ({}, {"ratio": -1}, {"uploaded": GIB}, {"ratio": 1, "at": now() + 7 * 86400}):
+        assert (await api.post("/api/v1/trackers/site/stats", json=bad)).status_code == 422, bad
+
+
+async def test_a_hand_typed_reading_is_projected_with_the_traffic_since(
+    store: Store, tracker: int
+) -> None:
+    from tm.store.history import RollupPoint
+
+    base = (now() // 3600) * 3600 - 10 * 3600
+    await store.record_site_stats(
+        tracker,
+        TrackerStats(at=base + 60, uploaded=10 * GIB, downloaded=5 * GIB, ratio=2.0),
+        from_site=False,
+    )
+    # Running totals: two rises, then a removed torrent lowers them.
+    for i, (up, down) in enumerate([(100, 50), (102, 51), (90, 40), (91, 40)]):
+        await store.write_rollup_at(
+            "tracker",
+            tracker,
+            base + i * 3600,
+            RollupPoint(uploaded=up * GIB, downloaded=down * GIB),
+        )
+    listed = {t.id: t for t in await store.list_trackers()}[tracker]
+    estimate = listed.ratio_estimate
+    assert estimate is not None and listed.site_stats is not None and listed.site_stats.manual
+    assert (estimate.gained_uploaded, estimate.gained_downloaded) == (3 * GIB, GIB)
+    assert estimate.ratio == round(13 / 6, 3)
+
+    # A reading from the site, or one with no volumes, is shown as it is.
+    await store.record_site_stats(tracker, TrackerStats(at=now(), uploaded=GIB, downloaded=GIB))
+    assert {t.id: t for t in await store.list_trackers()}[tracker].ratio_estimate is None
+    await store.record_site_stats(tracker, TrackerStats(at=now() + 1, ratio=1.0), from_site=False)
+    assert {t.id: t for t in await store.list_trackers()}[tracker].ratio_estimate is None

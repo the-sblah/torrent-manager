@@ -16,7 +16,7 @@
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
-import { distribution, meter, ratioLines, tableView, tile, timeSeries } from './viz.js';
+import { distribution, meter, ratioLines, ratioOf, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
 
 const RANGES = [
@@ -361,20 +361,21 @@ function trackersCard() {
 function daily(readings) {
   const days = new Map();
   for (const s of readings) {
-    if (s.ratio === null || s.ratio === undefined) continue;
+    if (ratioOf(s) === null) continue;
     const noon = new Date(s.at * 1000);
     noon.setHours(12, 0, 0, 0);
     const t = noon.getTime() / 1000;
     const kept = days.get(t);
     if (!kept || s.at >= kept.at) days.set(t, s);
   }
-  return [...days].sort(([a], [b]) => a - b).map(([t, s]) => ({ t, value: s.ratio }));
+  return [...days].sort(([a], [b]) => a - b).map(([t, s]) => ({ t, value: ratioOf(s) }));
 }
 
 /** Every tracker's ratio on one chart, on a log scale: ratios run from
  *  below 1 into the hundreds. */
 function ratiosCard() {
-  if (!cached.trackers.some((k) => k.account)) return null;
+  // A reading typed in by hand counts as much as a site account.
+  if (!cached.trackers.some((k) => k.account || k.site_stats)) return null;
   const card = el('div', { class: 'card viz', id: 'ratio-history' },
     el('h2', {}, 'Ratio on tracker sites'),
     el('p', { class: 'hint' },
@@ -387,13 +388,21 @@ function ratiosCard() {
       + 'or use Refresh now on a tracker\'s page.'));
     return card;
   }
+  const now = Math.floor(Date.now() / 1000);
   card.append(ratioLines(lastRatios.map((k) => {
     const latest = k.readings[k.readings.length - 1];
+    const points = daily(k.readings);
+    // A hand-typed reading is projected to now; drawn dashed until the
+    // next reading replaces it.
+    const e = cached.trackers.find((t) => t.slug === k.slug)?.ratio_estimate;
+    const last = points[points.length - 1];
+    const estimate = e && e.ratio > 0 && last && now > last.t ? { t: now, value: e.ratio } : null;
     return {
       key: k.slug,
       name: k.name,
       required: latest.required_ratio || 0,
-      points: daily(k.readings),
+      points,
+      estimate,
     };
   }), { timeLabel: fmt.day }));
   return card;

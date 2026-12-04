@@ -305,3 +305,12 @@ the tracker sees them*. Those live on the tracker's website and are not in any A
 tool talks to. What is shown is what your instances uploaded, which is closely related but
 not identical — trackers count differently, and stale announces drift. The UI labels these
 numbers as locally-observed for exactly that reason.
+
+## Readings typed in by hand
+
+For a site tm cannot read, Settings → Trackers → the tracker → Site account takes a reading by
+hand (`POST /api/v1/trackers/{slug}/stats`): the ratio, or uploaded and downloaded, at a date.
+Given both volumes, tm estimates the ratio from then on: the reading plus the traffic it saw on
+the tracker's torrents since, from the hourly rollups (only the rises are counted, so a removed
+torrent subtracts nothing). The estimate is shown as `≈1.23`. Freeleech, bonuses and torrents
+outside qBittorrent make it drift; a new reading resets it.

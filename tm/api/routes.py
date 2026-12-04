@@ -33,6 +33,7 @@ from tm.models import (
     TorrentRef,
     Tracker,
     TrackerAccount,
+    TrackerStats,
 )
 from tm.qbit import Config as QbitConfig
 from tm.sites import PRESETS, USER_AGENT, headers_for
@@ -783,6 +784,42 @@ async def site_stats(slug: str, deps: DepsDep, limit: int = 365) -> dict[str, An
     tracker = await deps.store.get_tracker(slug)
     history = await deps.store.site_stats_history(tracker.id, max(1, min(limit, 5000)))
     return items([s.model_dump() for s in history])
+
+
+class ManualStatsBody(Body):
+    # Unix seconds; 0 means now.
+    at: int = 0
+    ratio: float | None = None
+    uploaded: int | None = None
+    downloaded: int | None = None
+    required_ratio: float | None = None
+
+
+@write.post("/trackers/{slug}/stats")
+async def record_manual_stats(slug: str, body: ManualStatsBody, deps: DepsDep) -> dict[str, Any]:
+    """A reading typed in by hand, for a site tm cannot read itself. The
+    ratio may be given, or computed from uploaded and downloaded."""
+    tracker = await deps.store.get_tracker(slug)
+    for name in ("ratio", "uploaded", "downloaded", "required_ratio"):
+        value = getattr(body, name)
+        if value is not None and value < 0:
+            raise ValidationError(f"{name} cannot be negative")
+    ratio = body.ratio
+    if ratio is None and body.uploaded is not None and body.downloaded:
+        ratio = round(body.uploaded / body.downloaded, 3)
+    if ratio is None:
+        raise ValidationError("give a ratio, or uploaded and downloaded")
+    if body.at > int(time.time()) + 86400:
+        raise ValidationError("a reading cannot be in the future")
+    stats = TrackerStats(
+        at=body.at,
+        ratio=ratio,
+        uploaded=body.uploaded,
+        downloaded=body.downloaded,
+        required_ratio=body.required_ratio,
+    )
+    saved = await deps.store.record_site_stats(tracker.id, stats, from_site=False)
+    return saved.model_dump()
 
 
 # ── Which library subcategories a tracker takes ──────────────────────────

@@ -163,6 +163,8 @@ class TrackerQueries(StoreBase):
             )
             tracker.account = accounts.get(tracker.id)
             tracker.site_stats = readings.get(tracker.id)
+            if tracker.site_stats is not None:
+                tracker.ratio_estimate = await self.ratio_estimate(tracker.id, tracker.site_stats)
 
     async def upsert_tracker(self, tracker: Tracker) -> int:
         """Create or update a tracker by slug and return its id.
