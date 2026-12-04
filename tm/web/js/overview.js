@@ -9,14 +9,15 @@
 //   chart impersonates a series, and a series colour on a status
 //   impersonates a state.
 //
-//   Up and down throughput are two tiles, never one chart with two
+//   Live up and down speeds are two tiles, never one chart with two
 //   y-scales. Two measures of different magnitude on one plot invent a
-//   correlation that is not in the data.
+//   correlation that is not in the data. Hourly upload and download share
+//   one chart because they share one byte axis.
 
 import { $, el, fill } from './dom.js';
 import { api } from './api.js';
 import * as fmt from './format.js';
-import { distribution, meter, ratioLines, tableView, tile, timeSeries } from './viz.js';
+import { distribution, meter, ratioLines, stackedBars, tableView, tile, timeSeries } from './viz.js';
 import { reportError } from './actions.js';
 
 const RANGES = [
@@ -104,13 +105,16 @@ function renderRangeControls() {
 
 function render(data) {
   const totals = data.totals || {};
-  const perHour = hourlyDeltas(data.series || []);
+  const perHour = hourlyDeltas(data.series || [], 'uploaded');
+  const downPerHour = hourlyDeltas(data.series || [], 'downloaded');
   const uploadedInRange = perHour.reduce((n, p) => n + p.value, 0);
+  const downloadedInRange = downPerHour.reduce((n, p) => n + p.value, 0);
 
   fill($('#overview-body'),
     heroCard(data, totals),
-    tilesCard(data, totals, perHour, uploadedInRange),
-    throughputCard(perHour, uploadedInRange, data.range),
+    tilesCard(data, totals, perHour, uploadedInRange, downPerHour, downloadedInRange),
+    throughputCard(perHour, downPerHour, uploadedInRange, downloadedInRange, data.range),
+    trackerUploadCard(data.tracker_series || [], data.series || [], data.range),
     distributionCard(totals),
     attentionCard(totals),
     instancesCard(data),
@@ -139,7 +143,7 @@ function heroCard(data, totals) {
 
 // ── Tiles ─────────────────────────────────────────────────────────────────
 
-function tilesCard(data, totals, perHour, uploadedInRange) {
+function tilesCard(data, totals, perHour, uploadedInRange, downPerHour, downloadedInRange) {
   const enabled = data.poll.instances_enabled || 0;
   const ok = data.poll.instances_ok || 0;
   const fraction = enabled > 0 ? ok / enabled : 1;
@@ -157,6 +161,9 @@ function tilesCard(data, totals, perHour, uploadedInRange) {
       tile({
         label: 'Downloaded',
         value: fmt.bytes(totals.downloaded || 0),
+        delta: `+${fmt.bytes(downloadedInRange)} in ${rangeLabel(data.range)}`,
+        deltaDirection: downloadedInRange > 0 ? 'up' : '',
+        trend: downPerHour.map((p) => p.value),
       }),
       tile({
         label: 'Upload now',
@@ -182,14 +189,18 @@ function tilesCard(data, totals, perHour, uploadedInRange) {
 
 // ── Throughput ────────────────────────────────────────────────────────────
 
-function throughputCard(perHour, uploadedInRange, rangeKey) {
+function throughputCard(upPerHour, downPerHour, uploadedInRange, downloadedInRange, rangeKey) {
   return el('div', { class: 'card viz' },
-    el('h2', {}, 'Upload per hour'),
+    el('h2', {}, 'Upload and download per hour'),
     el('p', { class: 'hint' },
-      `${fmt.bytes(uploadedInRange)} uploaded over ${rangeLabel(rangeKey)}, `
-      + 'from the hourly rollups. Counters that go backwards — a recheck, a '
-      + 'removal, a statistics reset — are read as zero rather than as a spike.'),
-    timeSeries(perHour, {
+      `${fmt.bytes(uploadedInRange)} uploaded and ${fmt.bytes(downloadedInRange)} downloaded `
+      + `over ${rangeLabel(rangeKey)}, from the hourly rollups. Counters that go backwards — `
+      + 'a recheck, a removal, a statistics reset — are read as zero rather than as a spike.'),
+    timeSeries([
+      { key: 'uploaded', label: 'Uploaded', points: upPerHour },
+      { key: 'downloaded', label: 'Downloaded', points: downPerHour },
+    ], {
+      title: 'Upload and download per hour',
       valueLabel: (v) => fmt.bytes(v),
       timeLabel: (t, long) => formatHour(t, long, rangeKey),
     }));
@@ -197,15 +208,67 @@ function throughputCard(perHour, uploadedInRange, rangeKey) {
 
 /** Difference the cumulative rollups into per-hour throughput, clamping
     negatives: the totals come from the instances, and they reset. */
-function hourlyDeltas(series) {
+function hourlyDeltas(series, field) {
   const out = [];
   for (let i = 1; i < series.length; i += 1) {
     out.push({
       t: series[i].t,
-      value: Math.max(0, series[i].uploaded - series[i - 1].uploaded),
+      value: Math.max(0, (series[i][field] || 0) - (series[i - 1][field] || 0)),
     });
   }
   return out;
+}
+
+// ── Upload per tracker ────────────────────────────────────────────────────
+
+const TOP_TRACKERS = 5;
+
+/** Hourly upload stacked by tracker: the biggest few by name, the rest
+    folded into one band so the colours stay distinguishable. */
+function trackerUploadCard(trackerSeries, instanceSeries, rangeKey) {
+  // Align every tracker on the instance's hours, so a tracker with a gap
+  // in its rollups reads as zero for that hour rather than shifting.
+  const hours = instanceSeries.map((p) => p.t);
+  const perTracker = trackerSeries.map((k) => {
+    const byHour = new Map(k.points.map((p) => [p.t, p.uploaded]));
+    const points = hours.slice(1).map((t, i) => {
+      const prev = byHour.get(hours[i]);
+      const cur = byHour.get(t);
+      const value = prev === undefined || cur === undefined ? 0 : Math.max(0, cur - prev);
+      return { t, value };
+    });
+    return { label: k.name || k.slug, points, total: points.reduce((n, p) => n + p.value, 0) };
+  }).filter((k) => k.total > 0).sort((a, b) => b.total - a.total);
+
+  const top = perTracker.slice(0, TOP_TRACKERS);
+  const rest = perTracker.slice(TOP_TRACKERS);
+  const stacks = top.map((k, n) => ({ ...k, colour: `var(--series-${n + 1})` }));
+  if (rest.length) {
+    stacks.push({
+      label: `${fmt.plural(rest.length, 'other tracker')}`,
+      colour: 'var(--viz-deemph)',
+      points: rest[0].points.map((p, i) => ({ t: p.t, value: rest.reduce((n, k) => n + k.points[i].value, 0) })),
+      total: rest.reduce((n, k) => n + k.total, 0),
+    });
+  }
+
+  const card = el('div', { class: 'card viz' },
+    el('h2', {}, 'Upload per tracker'),
+    el('p', { class: 'hint' },
+      stacks.length
+        ? `Where the ${fmt.bytes(stacks.reduce((n, s) => n + s.total, 0))} uploaded over `
+          + `${rangeLabel(rangeKey)} went, hour by hour. `
+          + stacks.map((s) => `${s.label} ${fmt.bytes(s.total)}`).join(', ') + '.'
+        : `Nothing uploaded over ${rangeLabel(rangeKey)}.`));
+  if (stacks.length) {
+    // Biggest at the bottom, where its bars sit on the axis and compare.
+    card.appendChild(stackedBars(stacks, {
+      title: 'Upload per tracker per hour',
+      valueLabel: (v) => fmt.bytes(v),
+      timeLabel: (t, long) => formatHour(t, long, rangeKey),
+    }));
+  }
+  return card;
 }
 
 // ── Distributions ─────────────────────────────────────────────────────────

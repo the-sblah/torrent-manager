@@ -17,9 +17,9 @@ from tm import upload as tm_upload
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
 from tm.api.errors import NotImplementedYetError, ValidationError
 from tm.api.routes import Body
-from tm.models import INSTANCE_OK, ContentDraft, TorrentRef, UploadTemplate
+from tm.models import INSTANCE_OK, ContentDraft, TorrentRef, Tracker, UploadTemplate
 from tm.qbit import Limits
-from tm.store import GroupFilter, NotFoundError, ProwlarrConfig
+from tm.store import GroupFilter, NotFoundError, ProwlarrConfig, RollupPoint
 
 __all__ = ["read", "write"]
 
@@ -233,6 +233,24 @@ def range_seconds(raw: str) -> int:
     return count * unit
 
 
+def tracker_upload_series(
+    trackers: list[Tracker], points: list[RollupPoint]
+) -> list[dict[str, Any]]:
+    """Group tracker rollups into one named series per tracker.
+
+    Tracker ids stay internal, so each series carries the slug and name the
+    UI shows. Only the cumulative upload travels: it is all the chart reads.
+    """
+    by_id = {k.id: k for k in trackers}
+    grouped: dict[int, list[dict[str, int]]] = {}
+    for p in points:
+        if p.scope_id in by_id:
+            grouped.setdefault(p.scope_id, []).append({"t": p.hour, "uploaded": p.uploaded})
+    return [
+        {"slug": by_id[i].slug, "name": by_id[i].name, "points": pts} for i, pts in grouped.items()
+    ]
+
+
 @read.get("/overview")
 async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
     """The dashboard in one request: process facts, totals, polling health,
@@ -252,6 +270,7 @@ async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
     trackers = await deps.store.list_trackers()
     activity = await deps.store.audit_summary(since)
     series = await deps.store.hourly_totals("instance", since)
+    tracker_points = await deps.store.rollups("tracker", since)
 
     poll = {
         "interval_seconds": int(deps.config.poll.interval.total_seconds()),
@@ -327,6 +346,8 @@ async def overview(request: Request, deps: DepsDep) -> dict[str, Any]:
         # Cumulative per hour, instance-wide. The client differences
         # consecutive points to get per-hour throughput.
         "series": [p.as_json() for p in series],
+        # Cumulative upload per hour, per tracker, for the stacked chart.
+        "tracker_series": tracker_upload_series(trackers, tracker_points),
         "range": range_key,
     }
 

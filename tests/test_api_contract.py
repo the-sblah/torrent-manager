@@ -97,12 +97,13 @@ async def test_the_series_is_cumulative_and_client_differenceable(
     client: httpx.AsyncClient, store: Store, seeded
 ) -> None:
     """The client differences consecutive points for per-hour throughput, so
-    the points have to carry `t` and `uploaded` and be ordered."""
+    the points have to carry `t`, `uploaded` and `downloaded` and be ordered."""
     await store.write_rollups()
     payload = (await client.get("/api/v1/overview")).json()
     for point in payload["series"]:
         assert "t" in point
         assert "uploaded" in point
+        assert "downloaded" in point
     times = [p["t"] for p in payload["series"]]
     assert times == sorted(times)
 
@@ -511,3 +512,28 @@ async def test_auth_status_uses_the_key_login_html_reads(client: httpx.AsyncClie
     assert keys, "login.html no longer dereferences the status response"
     payload = (await client.get("/api/v1/auth/status")).json()
     assert not (keys - set(payload)), f"/auth/status is missing {keys - set(payload)}"
+
+
+def test_tracker_series_are_named_and_skip_unknown_ids() -> None:
+    from tm.api.features import tracker_upload_series
+    from tm.models import Tracker
+    from tm.store import RollupPoint
+
+    trackers = [Tracker(id=1, slug="alpha", name="Alpha"), Tracker(id=2, slug="beta", name="Beta")]
+    points = [
+        RollupPoint(hour=3600, scope_id=1, uploaded=10),
+        RollupPoint(hour=7200, scope_id=1, uploaded=25),
+        RollupPoint(hour=3600, scope_id=2, uploaded=5),
+        RollupPoint(hour=3600, scope_id=9, uploaded=99),
+    ]
+
+    series = tracker_upload_series(trackers, points)
+
+    assert series == [
+        {
+            "slug": "alpha",
+            "name": "Alpha",
+            "points": [{"t": 3600, "uploaded": 10}, {"t": 7200, "uploaded": 25}],
+        },
+        {"slug": "beta", "name": "Beta", "points": [{"t": 3600, "uploaded": 5}]},
+    ]

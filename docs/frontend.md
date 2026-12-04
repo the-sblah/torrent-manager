@@ -308,9 +308,10 @@ The rest of the rules the layer follows:
   obligation breakdown means good-to-critical, so it wears status tokens throughout. A
   chart never mixes the two: a status colour among series impersonates a state, and the
   reverse impersonates a series.
-- **One axis, always.** Upload and download throughput are two stat tiles, never one
+- **One axis, always.** Live upload and download speeds are two stat tiles, never one
   plot with two y-scales. Two measures of different magnitude on one plot invent a
-  correlation that is not in the data.
+  correlation that is not in the data. Hourly upload and download volumes share one
+  chart because they share one byte axis.
 - **Dark is selected, not flipped.** The dark steps are their own values, stepped for
   the dark surface and validated as a set, declared under both the media query and the
   `data-theme` scope so the in-app toggle wins in either direction.
