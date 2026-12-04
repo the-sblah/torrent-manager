@@ -335,15 +335,16 @@ class TrackerQueries(StoreBase):
                     ],
                 )
 
-            tracker_id, message = await self._resolve_attribution(conn, announces)
+            tracker_id, message, foreign = await self._resolve_attribution(conn, announces)
             await conn.execute(
                 """UPDATE torrents SET tracker_id = ?, tracker_msg = ?, unregistered = ?,
-                       trackers_at = ?
+                       public_trackers = ?, trackers_at = ?
                    WHERE instance_id = ? AND infohash = ?""",
                 (
                     tracker_id or None,
                     message,
                     is_unregistered(message),
+                    bool(tracker_id and foreign),
                     now(),
                     ref.instance,
                     ref.hash,
@@ -353,8 +354,9 @@ class TrackerQueries(StoreBase):
 
     async def _resolve_attribution(
         self, conn: object, announces: list[TorrentTracker]
-    ) -> tuple[int, str]:
-        """Pick the tracker for a torrent.
+    ) -> tuple[int, str, bool]:
+        """Pick the tracker for a torrent, and say whether any announce
+        belongs to none of the known trackers.
 
         Prefers an exact host match on a working announce, then any exact
         match, then a registrable-domain match which it records so the next
@@ -362,6 +364,9 @@ class TrackerQueries(StoreBase):
         """
         message = ""
         fallback = 0
+        chosen = 0
+        chosen_message = ""
+        foreign = False
 
         async def lookup(host: str) -> int:
             cursor = await conn.execute(  # type: ignore[attr-defined]
@@ -394,12 +399,25 @@ class TrackerQueries(StoreBase):
                             (normalise_host(announce.host), tracker_id),
                         )
             if tracker_id == 0:
+                foreign = True
                 continue
-            if announce.status == STATUS_WORKING:
-                return tracker_id, announce.message
+            if announce.status == STATUS_WORKING and chosen == 0:
+                chosen, chosen_message = tracker_id, announce.message
             if fallback == 0:
                 fallback = tracker_id
-        return fallback, message
+        if chosen:
+            return chosen, chosen_message, foreign
+        return fallback, message, foreign
+
+    async def public_hosts(self, ref: TorrentRef) -> set[str]:
+        """The announce hosts of a torrent that belong to no known tracker."""
+        rows = await self.fetch_all(
+            """SELECT host FROM torrent_trackers
+               WHERE instance_id = ? AND infohash = ? AND host <> ''
+                 AND host NOT IN (SELECT host FROM tracker_hosts)""",
+            (ref.instance, ref.hash),
+        )
+        return {row[0] for row in rows}
 
     async def torrent_trackers(self, ref: TorrentRef) -> list[TorrentTracker]:
         """A torrent's announce list."""

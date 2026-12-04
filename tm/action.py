@@ -20,11 +20,12 @@ from tm import logging as tm_logging
 from tm import metrics, policy
 from tm.config import Actions as ActionsConfig
 from tm.config import Poll as PollConfig
-from tm.models import AuditEntry, Policy, TorrentRef
+from tm.models import AuditEntry, Policy, TorrentRef, TorrentTracker
 from tm.qbit import AddOptions, Client, Limits, NamedFile, Pool
 from tm.qbit import Config as QbitConfig
 from tm.sse import EVENT_ACTION, Hub
 from tm.store import NotFoundError, Store
+from tm.store.hosts import host_from_announce
 from tm.torrentfile.bencode import BencodeError
 from tm.torrentfile.meta import parse_meta
 
@@ -58,6 +59,7 @@ SET_LIMITS = "set_limits"
 SET_AUTO_TMM = "set_auto_tmm"
 DELETE = "delete"
 CROSS_SEED = "cross_seed"
+REMOVE_PUBLIC_TRACKERS = "remove_public_trackers"
 
 ACTIONS = frozenset(
     {
@@ -74,6 +76,7 @@ ACTIONS = frozenset(
         SET_AUTO_TMM,
         DELETE,
         CROSS_SEED,
+        REMOVE_PUBLIC_TRACKERS,
     }
 )
 
@@ -462,7 +465,7 @@ class Dispatcher:
                 raise ValidationFailed("every target needs an instance and a hash")
 
         action, params = request.action, request.params
-        if action in (START, STOP, RECHECK, REANNOUNCE, SET_CATEGORY):
+        if action in (START, STOP, RECHECK, REANNOUNCE, SET_CATEGORY, REMOVE_PUBLIC_TRACKERS):
             # An empty category is legal: it clears the category.
             return
         if action in (FORCE_START, SET_AUTO_TMM):
@@ -586,9 +589,46 @@ class Dispatcher:
                 )
             case "delete":
                 await client.delete(hashes, params.delete_files)
+            case "remove_public_trackers":
+                skipped = await self._remove_public_trackers(instance_id, client, hashes)
             case _:
                 raise UnknownAction(f"{request.action!r}")
         return name, skipped
+
+    async def _remove_public_trackers(
+        self, instance_id: int, client: Client, hashes: list[str]
+    ) -> int:
+        """Drop the announces that belong to no known tracker, torrent by
+        torrent, since each one carries its own list. Returns how many had
+        nothing to remove.
+
+        The announce list is re-read from qBittorrent, not taken from the
+        store, so the URLs removed are exactly the ones it holds. The store
+        is then updated from what remains, so the flag clears now rather
+        than at the next tracker refresh.
+        """
+        skipped = 0
+        for torrent_hash in hashes:
+            ref = TorrentRef(instance=instance_id, hash=torrent_hash)
+            public = await self.store.public_hosts(ref)
+            announces = await client.trackers(torrent_hash)
+            remove = [a.url for a in announces if host_from_announce(a.url) in public]
+            # Never strip a torrent bare: something known has to remain.
+            if not remove or len(remove) == len(announces):
+                skipped += 1
+                continue
+            await client.remove_trackers(torrent_hash, remove)
+            await self.store.set_torrent_trackers(
+                ref,
+                [
+                    TorrentTracker(
+                        url=a.url, host=host_from_announce(a.url), status=a.status, message=a.msg
+                    )
+                    for a in announces
+                    if a.url not in remove
+                ],
+            )
+        return skipped
 
     async def _cross_seed(self, request: Request, by_instance: dict[int, list[str]]) -> Result:
         """Add torrents that already exist on one instance to another,

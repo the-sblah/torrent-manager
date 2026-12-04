@@ -93,6 +93,7 @@ def parse_filter(query: QueryParams) -> Filter:
         unregistered=_opt_bool(query, "unregistered"),
         cross_seed=_opt_bool(query, "cross_seed"),
         stale=_opt_bool(query, "stale"),
+        public_trackers=_opt_bool(query, "public_trackers"),
         ratio_lt=_opt_float(query, "ratio_lt"),
         ratio_gt=_opt_float(query, "ratio_gt"),
         added_before=_opt_int(query, "added_before"),

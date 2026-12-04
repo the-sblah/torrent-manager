@@ -225,6 +225,9 @@ class Torrent(APIModel):
     # scan has looked at this torrent.
     content_key: str = omit_empty("")
     stale: bool = False
+    # Attributed to one of your trackers, yet also announcing to a host
+    # that belongs to none of them.
+    public_trackers: bool = False
     note: str = omit_empty("")
 
     @property

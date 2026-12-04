@@ -20,7 +20,7 @@ TORRENT_SELECT = """
            t.ratio, t.eta_s, t.added_on, t.completion_on, t.seeding_time_s, t.category,
            t.tags, t.save_path, t.tracker_msg, t.unregistered, t.risk, t.risk_reason,
            t.stale, COALESCE(k.slug,''), COALESCE(k.name,''), COALESCE(n.body,''),
-           COALESCE(ct.layout_key,'')
+           COALESCE(ct.layout_key,''), t.public_trackers
     FROM torrents t
     JOIN instances i ON i.id = t.instance_id
     LEFT JOIN trackers k ON k.id = t.tracker_id
@@ -65,6 +65,7 @@ def scan_torrent(row: sqlite3.Row) -> Torrent:
         stale=bool(row[25]),
         note=row[28] or "",
         content_key=row[29] or "",
+        public_trackers=bool(row[30]),
     )
     tracker_msg, tracker_slug, tracker_name = row[21] or "", row[26] or "", row[27] or ""
     if tracker_slug or tracker_msg:

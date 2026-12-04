@@ -53,6 +53,7 @@ class Stats:
     by_risk: dict[str, int] = field(default_factory=dict)
     unregistered: int = 0
     stale: int = 0
+    public_trackers: int = 0
     cross_seeded: int = 0
     instances: int = 0
     instances_up: int = 0
@@ -71,6 +72,7 @@ class Stats:
             "by_risk": self.by_risk,
             "unregistered": self.unregistered,
             "stale": self.stale,
+            "public_trackers": self.public_trackers,
             "cross_seeded": self.cross_seeded,
             "instances": self.instances,
             "instances_up": self.instances_up,
@@ -228,7 +230,8 @@ class HistoryQueries(StoreBase):
                       COALESCE(SUM(downloaded),0), COALESCE(SUM(up_speed),0),
                       COALESCE(SUM(dl_speed),0),
                       COALESCE(SUM(CASE WHEN unregistered THEN 1 ELSE 0 END),0),
-                      COALESCE(SUM(CASE WHEN stale THEN 1 ELSE 0 END),0)
+                      COALESCE(SUM(CASE WHEN stale THEN 1 ELSE 0 END),0),
+                      COALESCE(SUM(CASE WHEN public_trackers THEN 1 ELSE 0 END),0)
                FROM torrents"""
         )
         if row is not None:
@@ -241,6 +244,7 @@ class HistoryQueries(StoreBase):
                 out.dl_speed,
                 out.unregistered,
                 out.stale,
+                out.public_trackers,
             ) = row
 
         for column, target in (("state_group", out.by_group), ("risk", out.by_risk)):

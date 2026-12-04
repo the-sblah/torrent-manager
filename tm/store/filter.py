@@ -87,6 +87,7 @@ class Filter:
     unregistered: bool | None = None
     cross_seed: bool | None = None
     stale: bool | None = None
+    public_trackers: bool | None = None
     ratio_lt: float | None = None
     ratio_gt: float | None = None
     added_before: int | None = None
@@ -144,6 +145,8 @@ class Filter:
             add("t.unregistered = ?", self.unregistered)
         if self.stale is not None:
             add("t.stale = ?", self.stale)
+        if self.public_trackers is not None:
+            add("t.public_trackers = ?", self.public_trackers)
         if self.cross_seed is not None:
             op = "IN" if self.cross_seed else "NOT IN"
             add(
@@ -214,6 +217,8 @@ class Filter:
         if self.unregistered is not None and self.unregistered != t.unregistered:
             return False
         if self.stale is not None and self.stale != t.stale:
+            return False
+        if self.public_trackers is not None and self.public_trackers != t.public_trackers:
             return False
         if self.cross_seed is not None and self.cross_seed != (t.cross_seed_count > 1):
             return False

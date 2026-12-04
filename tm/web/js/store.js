@@ -229,6 +229,7 @@ class Store {
     if (f.unregistered) params.unregistered = 'true';
     if (f.cross_seed) params.cross_seed = 'true';
     if (f.stale) params.stale = 'true';
+    if (f.public_trackers) params.public_trackers = 'true';
     if (f.content_key) params.content_key = f.content_key;
     if (f.sort) params.sort = f.sort;
     params.limit = f.limit || 300;

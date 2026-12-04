@@ -154,6 +154,12 @@ export class TorrentTable {
         title: t.tracker && t.tracker.message ? t.tracker.message : 'tracker reports this torrent is gone',
       });
     }
+    if (t.public_trackers) {
+      badges.push({
+        cls: 'badge warn', text: 'public trackers',
+        title: 'also announces to trackers that are none of yours',
+      });
+    }
     paintBadges(c.risk, badges);
 
     const marks = [];

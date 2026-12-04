@@ -517,6 +517,10 @@ class Client:
             {"hash": torrent_hash, "oldPath": old_path, "newPath": new_path},
         )
 
+    async def remove_trackers(self, torrent_hash: str, urls: list[str]) -> None:
+        """Drop announce URLs from one torrent."""
+        await self._post("torrents/removeTrackers", {"hash": torrent_hash, "urls": "|".join(urls)})
+
     async def reannounce(self, hashes: list[str]) -> None:
         """Force an announce to the trackers."""
         await self._post("torrents/reannounce", {"hashes": _hash_list(hashes)})

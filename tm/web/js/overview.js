@@ -252,6 +252,11 @@ function attentionCard(totals) {
       hint: 'the tracker says these are gone — safe to clean up',
     },
     {
+      label: 'Public trackers', count: totals.public_trackers || 0, status: 'warning', glyph: '▲',
+      filter: { public_trackers: true },
+      hint: 'a private tracker’s torrents also announcing to public trackers',
+    },
+    {
       label: 'Stale', count: totals.stale || 0, status: 'none', glyph: '○',
       filter: { stale: true },
       hint: 'on an unreachable instance; these are last known values',

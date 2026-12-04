@@ -474,3 +474,68 @@ async def test_instance_password_survives_an_allowed_paths_edit(store: Store) ->
     created.allowed_paths = ["/data"]
     await store.update_instance(created)
     assert (await store.get_instance(created.id)).password == "keepme"
+
+
+# ── Public trackers ──────────────────────────────────────────────────────
+
+PRIVATE = "https://tracker.hd.example/x/announce"
+PUBLIC = "udp://open.stealth.si:80/announce"
+
+
+async def attach(store: Store, ref: TorrentRef, urls: list[str]) -> None:
+    from tm.models import TorrentTracker
+    from tm.store.hosts import host_from_announce
+
+    await store.set_torrent_trackers(
+        ref, [TorrentTracker(url=u, host=host_from_announce(u), status=2) for u in urls]
+    )
+
+
+async def flagged(store: Store, ref: TorrentRef) -> bool:
+    return (await store.get_torrent(ref)).public_trackers
+
+
+async def test_a_private_torrent_announcing_publicly_is_flagged(store: Store, seeded) -> None:
+    ref = refs(seeded, "aaaa1111")[0]
+    await attach(store, ref, [PRIVATE, PUBLIC])
+    assert await flagged(store, ref)
+
+    await attach(store, ref, [PRIVATE])
+    assert not await flagged(store, ref)
+
+
+async def test_a_torrent_of_no_known_tracker_is_not_flagged(store: Store, seeded) -> None:
+    ref = refs(seeded, "aaaa1111")[0]
+    await attach(store, ref, [PUBLIC])
+    assert not await flagged(store, ref)
+
+
+async def test_remove_public_trackers_keeps_the_private_one(
+    dispatcher: Dispatcher, store: Store, seeded, fake: FakeQbit
+) -> None:
+    ref = refs(seeded, "aaaa1111")[0]
+    await attach(store, ref, [PRIVATE, PUBLIC])
+    fake.announces["aaaa1111"] = [PRIVATE, PUBLIC]
+
+    result = await dispatcher.do(Request(action="remove_public_trackers", targets=[ref]))
+
+    assert not result.failed
+    calls = fake.calls_to("torrents/removeTrackers")
+    assert len(calls) == 1
+    form = fake._form(calls[0])
+    assert form["hash"] == "aaaa1111"
+    assert form["urls"] == PUBLIC
+    assert not await flagged(store, ref)
+
+
+async def test_remove_public_trackers_skips_what_has_nothing_to_remove(
+    dispatcher: Dispatcher, store: Store, seeded, fake: FakeQbit
+) -> None:
+    ref = refs(seeded, "aaaa1111")[0]
+    await attach(store, ref, [PRIVATE])
+    fake.announces["aaaa1111"] = [PRIVATE]
+
+    result = await dispatcher.do(Request(action="remove_public_trackers", targets=[ref]))
+
+    assert not fake.calls_to("torrents/removeTrackers")
+    assert result.ok[0].skipped == 1

@@ -50,8 +50,8 @@
     88px                      /* up       */
     88px                      /* down     */
     86px                      /* seeded   */
-    96px;                     /* risk     */
-  --table-min: 1124px;
+    200px;                    /* risk     */
+  --table-min: 1228px;
 
   /* Light palette */
   --bg: #f6f7f9;

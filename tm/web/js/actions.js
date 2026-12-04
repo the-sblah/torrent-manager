@@ -76,7 +76,7 @@ export function openDialog({ title, build, confirmLabel = 'Confirm', danger = fa
 // ── Running actions ───────────────────────────────────────────────────────
 
 const NEEDS_PARAMS = new Set(['set_category', 'add_tags', 'remove_tags', 'set_location',
-  'set_limits', 'delete', 'cross_seed', 'force_start', 'set_auto_tmm']);
+  'set_limits', 'delete', 'cross_seed', 'force_start', 'set_auto_tmm', 'remove_public_trackers']);
 
 /** Run an action over the current selection. */
 export async function run(action, targets) {
@@ -166,6 +166,7 @@ function label(action) {
     set_category: 'Set category', add_tags: 'Add tags', remove_tags: 'Remove tags',
     set_location: 'Move', set_limits: 'Set limits', delete: 'Delete',
     cross_seed: 'Cross-seed', force_start: 'Force start', set_auto_tmm: 'Auto management',
+    remove_public_trackers: 'Remove public trackers',
   }[action] || action;
 }
 
@@ -175,6 +176,18 @@ async function collectParams(action, targets) {
   if (action === 'delete') return collectDelete(targets);
   if (action === 'set_location') return collectMove(targets);
   if (action === 'cross_seed') return collectCrossSeed(targets);
+  if (action === 'remove_public_trackers') {
+    return openDialog({
+      title: `Remove public trackers from ${fmt.plural(targets.length, 'torrent')}`,
+      confirmLabel: 'Remove',
+      build: (body) => {
+        fill(body, el('p', {},
+          'Announce URLs that belong to none of your trackers are removed from qBittorrent. '
+          + 'Your trackers, DHT and PeX are left as they are. Torrents with nothing to remove are skipped.'));
+        return () => ({});
+      },
+    });
+  }
 
   if (action === 'set_category') {
     return openDialog({
