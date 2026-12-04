@@ -312,3 +312,21 @@
 .ratio-key .needs { color: var(--text); font-weight: 600; }
 .chart .series.hovered .multi-line { stroke-width: 3.25; }
 .chart .series.hovered .multi-dot { r: 4.5; }
+
+/* ── Coverage ────────────────────────────────────────────────────────── */
+
+.coverage .share { display: flex; align-items: center; gap: var(--sp-2); }
+.share-bar {
+  flex: none;
+  width: 160px;
+  height: 8px;
+  border-radius: 4px;
+  background: var(--viz-grid);
+  overflow: hidden;
+}
+.share-bar > span { display: block; height: 100%; background: var(--seq-450); }
+.overlap th[scope="row"] { text-align: left; white-space: nowrap; }
+.overlap thead th { max-width: 7rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.overlap td { background: color-mix(in srgb, var(--seq-450) var(--share, 0%), transparent); }
+.overlap td.self { color: var(--text-muted); background: none; }
+.coverage .muted { color: var(--text-muted); }

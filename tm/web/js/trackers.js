@@ -198,3 +198,100 @@ export function policySummary(p) {
   if (!parts.length) return el('span', { class: 'hint' }, 'none');
   return `${parts.join(p.require_both ? ' and ' : ' or ')}`;
 }
+
+// ── Coverage ──────────────────────────────────────────────────────────────
+
+/** The library counted by content: one file seeded by four trackers is one
+    content, so the shares say how much of what you hold each tracker
+    carries, and the overlap how much of it you would keep without it. */
+export async function loadCoverage() {
+  const card = $('#coverage-card');
+  let data;
+  try {
+    data = await api.get('coverage');
+  } catch {
+    card.hidden = true;
+    return;
+  }
+  if (!data.contents || !data.trackers.length) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  fill(card,
+    el('h2', {}, 'Coverage'),
+    el('p', { class: 'hint' },
+      `Your library as ${fmt.plural(data.contents, 'distinct content')} (${fmt.bytes(data.size)}): `
+      + 'a file seeded through several trackers counts once. A tracker only shows here for '
+      + 'releases identical to yours, so this is how much of your library it carries, not the '
+      + 'size of its catalogue.'
+      + (data.unscanned ? ` ${fmt.plural(data.unscanned, 'torrent')} not yet scanned are left out.` : '')),
+    coverageTable(data),
+    el('p', { class: 'hint', style: 'margin-top:var(--sp-3)' }, spreadLine(data)),
+    el('h3', {}, 'Overlap'),
+    el('p', { class: 'hint' },
+      'Each row: of that tracker\u2019s contents, the share also on the column\u2019s tracker. '
+      + 'A row high everywhere is a tracker you could lose without losing much.'),
+    overlapMatrix(data));
+}
+
+function pct(n, of) {
+  return of ? `${Math.round((100 * n) / of)}%` : '—';
+}
+
+function shareBar(fraction) {
+  return el('span', { class: 'share-bar', 'aria-hidden': 'true' },
+    el('span', { style: `width:${(Math.max(0, Math.min(1, fraction)) * 100).toFixed(1)}%` }));
+}
+
+function coverageTable(data) {
+  return el('div', { class: 'table-scroll' }, el('table', { class: 'grid coverage' },
+    el('thead', {}, el('tr', {},
+      el('th', {}, 'Tracker'),
+      el('th', { title: 'Share of your contents this tracker carries' }, 'Coverage'),
+      el('th', { class: 'num', title: 'Contents no other tracker carries' }, 'Only here'))),
+    el('tbody', {}, data.trackers.map((k) => el('tr', {},
+      el('td', {}, k.name),
+      el('td', {}, el('span', { class: 'share' },
+        shareBar(k.contents / data.contents),
+        el('span', { class: 'num' }, el('b', {}, pct(k.contents, data.contents)),
+          el('span', { class: 'muted' }, ` · ${fmt.plural(k.contents, 'content')} · ${fmt.bytes(k.size)}`)))),
+      el('td', { class: 'num' }, k.only_here
+        ? el('a', {
+          href: router.href('torrents', {
+            query: new URLSearchParams({ tracker: k.slug, single_tracker: 'true' }),
+          }),
+          'data-route': '',
+          title: `Torrents whose content only ${k.name} carries`,
+        }, `${k.only_here} · ${fmt.bytes(k.only_here_size)}`)
+        : '0'))))));
+}
+
+function spreadLine(data) {
+  const parts = Object.entries(data.spread)
+    .filter(([n]) => n !== '0')
+    .map(([n, count]) => `${count} on ${fmt.plural(Number(n), 'tracker')}`);
+  const untracked = data.untracked ? `, ${data.untracked} on none of your trackers` : '';
+  return `By how many trackers carry them: ${parts.join(', ')}${untracked}.`;
+}
+
+function overlapMatrix(data) {
+  const ts = data.trackers;
+  return el('div', { class: 'table-scroll' }, el('table', { class: 'grid overlap' },
+    el('thead', {}, el('tr', {},
+      el('th', {}, ''),
+      ts.map((k) => el('th', { class: 'num', title: k.name }, k.name)))),
+    el('tbody', {}, ts.map((row) => el('tr', {},
+      el('th', { scope: 'row' }, row.name),
+      ts.map((col) => {
+        if (row.slug === col.slug) return el('td', { class: 'num self' }, '—');
+        const shared = data.overlap[row.slug]?.[col.slug] || 0;
+        const share = row.contents ? shared / row.contents : 0;
+        return el('td', {
+          class: 'num',
+          // Capped below full strength so the figure stays legible on the fill.
+          style: `--share:${Math.round(share * 70)}%`,
+          title: `${shared} of ${row.name}\u2019s ${row.contents} contents are also on ${col.name}`,
+        }, pct(shared, row.contents));
+      }))))));
+}

@@ -234,7 +234,7 @@ class HistoryQueries(StoreBase):
         if row is not None:
             (
                 out.torrents,
-                out.size_bytes,
+                _,
                 out.uploaded,
                 out.downloaded,
                 out.up_speed,
@@ -242,6 +242,7 @@ class HistoryQueries(StoreBase):
                 out.unregistered,
                 out.stale,
             ) = row
+        out.size_bytes = await self.disk_bytes()
 
         for column, target in (("state_group", out.by_group), ("risk", out.by_risk)):
             for key, count in await self.fetch_all(
@@ -264,6 +265,23 @@ class HistoryQueries(StoreBase):
             out.instances, out.instances_up = row
         out.trackers = int(await self.fetch_value("SELECT COUNT(*) FROM trackers", default=0))
         return out
+
+    async def disk_bytes(self) -> int:
+        """What the torrents occupy on disk, each content counted once.
+
+        Cross-seeds of one file are hardlinks to the same data, so summing
+        torrent sizes counts it once per tracker. Torrents the content scan
+        has not keyed yet still count, each on its own, until it has.
+        """
+        value = await self.fetch_value(
+            """SELECT COALESCE(SUM(size), 0) FROM (
+                   SELECT MAX(t.size) AS size
+                   FROM torrents t
+                   LEFT JOIN torrent_content ct ON ct.infohash = t.infohash
+                   GROUP BY CASE WHEN COALESCE(ct.layout_key, '') = ''
+                                 THEN t.infohash ELSE ct.layout_key END)"""
+        )
+        return int(value or 0)
 
     async def database_size(self) -> int:
         """The database file size in bytes, for metrics and doctor."""

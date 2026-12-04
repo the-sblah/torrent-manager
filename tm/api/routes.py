@@ -355,6 +355,12 @@ async def list_trackers(deps: DepsDep) -> dict[str, Any]:
     return items([t.model_dump() for t in await deps.store.list_trackers()])
 
 
+@read.get("/coverage")
+async def coverage(deps: DepsDep) -> dict[str, Any]:
+    """The library counted by content, and which trackers carry it."""
+    return (await deps.store.coverage()).as_json()
+
+
 @write.post("/trackers", status_code=201)
 async def create_tracker(body: TrackerBody, deps: DepsDep) -> dict[str, Any]:
     slug = slugify(body.slug or body.name)
