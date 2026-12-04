@@ -20,8 +20,10 @@ from tm.cli import EXIT_FAILURE, State, app
 from tm.config import Config
 from tm.content import Scanner
 from tm.crossseed.worker import CrossSeed
+from tm.health import TrackerHealthProbe
 from tm.indexer import NotConfiguredError
 from tm.indexer import Service as IndexerService
+from tm.library.disk import DiskScan
 from tm.library.lookup import TmdbLookup, poster_dir
 from tm.library.worker import LibrarySync
 from tm.logging import get
@@ -151,6 +153,8 @@ def serve(
         risk = RiskRunner(store, hub)
         maintenance = Maintenance(store, cfg.database)
         library = LibrarySync(store)
+        disk = DiskScan(store, cfg.disk)
+        health = TrackerHealthProbe(store, cfg.health)
         tmdb = TmdbLookup(store, poster_dir(cfg.database.path))
         sites = SiteStats(store, hub)
         indexer = IndexerService(store)
@@ -170,12 +174,18 @@ def serve(
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
             library=library,
             tmdb=tmdb,
+            disk=disk,
+            health=health,
             sites=sites,
             crossseed=crossseed,
         )
         # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.
-        workers = [("maintenance", maintenance.run), ("library-sync", library.run)]
+        workers = [
+            ("maintenance", maintenance.run),
+            ("library-sync", library.run),
+            ("disk-scan", disk.run),
+        ]
         if no_poll:
             log.warning("polling disabled; serving cached data only")
         else:
@@ -191,6 +201,7 @@ def serve(
                 ("site-stats", sites.run),
                 # Searches trackers and adds to instances: outbound too.
                 ("cross-seed", crossseed.run),
+                ("tracker-health", health.run),
             ]
         application = create_app(deps, own_resources=True, workers=workers)
         host, _, port = cfg.server.listen.rpartition(":")

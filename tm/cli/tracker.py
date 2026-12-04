@@ -312,6 +312,25 @@ def set_subcategories(
     run(body)
 
 
+@tracker_app.command("retire")
+def retire_tracker(
+    ctx: typer.Context,
+    slug: Annotated[str, typer.Argument()],
+    undo: Annotated[bool, typer.Option("--undo", help="count it again")] = False,
+) -> None:
+    """Mark a tracker gone for good: its torrents are no live copy, and the
+    library leaves it out of WITH / IGNORED / WITHOUT."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            tracker = await store.get_tracker(slug)
+            await store.set_tracker_retired(tracker.id, not undo)
+        typer.echo(f"{slug}: {'active' if undo else 'retired'}")
+
+    run(body)
+
+
 # ── How tm presents itself to sites ──────────────────────────────────────
 
 

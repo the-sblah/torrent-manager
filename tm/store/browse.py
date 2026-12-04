@@ -53,7 +53,11 @@ SORTS = {
     "-recent": "w.updated_at DESC, w.id DESC",
     "year": "w.year, w.title COLLATE NOCASE, w.id",
     "-year": "w.year DESC, w.title COLLATE NOCASE, w.id",
+    "-unseeded": "unseeded DESC, w.id",
 }
+#: Bytes of a work's files on disk that no live torrent holds.
+UNSEEDED = """(SELECT COALESCE(SUM(d.unseeded_size), 0) FROM disk_items d
+               JOIN releases rd ON rd.id = d.release_id WHERE rd.work_id = w.id)"""
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 
@@ -64,6 +68,8 @@ class WorkFilter:
     subcategories: list[int] = field(default_factory=list)
     query: str = ""
     sort: str = "title"
+    # Only works with files on disk that no live torrent holds.
+    unseeded: bool = False
     limit: int = DEFAULT_LIMIT
     cursor: str = ""
 
@@ -91,6 +97,8 @@ class Universe:
 
     trackers: dict[int, tuple[str, str]]  # id → (slug, name)
     states: dict[int, dict[int, str]]  # subcategory id → tracker id → allowed|ignored
+    # Retired trackers, named where an imported sighting still mentions one.
+    retired: dict[int, tuple[str, str]] = field(default_factory=dict)
 
     def decide(self, subcategory: int, overrides: dict[int, bool]) -> Decision:
         """The trackers a work in ``subcategory`` is allowed on and ignores."""
@@ -129,18 +137,19 @@ class BrowseQueries(StoreBase):
     """Mixed into :class:`tm.store.Store`."""
 
     async def library_universe(self) -> Universe:
-        trackers = {
-            row[0]: (row[1], row[2])
-            for row in await self.fetch_all(
-                "SELECT id, slug, name FROM trackers ORDER BY name COLLATE NOCASE, slug"
-            )
-        }
+        trackers: dict[int, tuple[str, str]] = {}
+        retired: dict[int, tuple[str, str]] = {}
+        for row in await self.fetch_all(
+            "SELECT id, slug, name, retired FROM trackers ORDER BY name COLLATE NOCASE, slug"
+        ):
+            (retired if row[3] else trackers)[row[0]] = (row[1], row[2])
         states: dict[int, dict[int, str]] = {}
         for tracker, subcategory, state in await self.fetch_all(
             "SELECT tracker_id, subcategory_id, state FROM tracker_subcategories"
         ):
-            states.setdefault(subcategory, {})[tracker] = state
-        return Universe(trackers=trackers, states=states)
+            if tracker in trackers:
+                states.setdefault(subcategory, {})[tracker] = state
+        return Universe(trackers=trackers, states=states, retired=retired)
 
     # ── Presence ─────────────────────────────────────────────────────────
 
@@ -216,6 +225,8 @@ class BrowseQueries(StoreBase):
             )
             like = f"%{f.query.strip()}%"
             args += [like, like]
+        if f.unseeded:
+            conds.append(f"{UNSEEDED} > 0")
         where = f"WHERE {' AND '.join(conds)}" if conds else ""
 
         page = WorkPage()
@@ -226,7 +237,8 @@ class BrowseQueries(StoreBase):
             f"""SELECT w.id, w.title, w.year, w.kind, w.subcategory_id, c.name,
                        p.slug || '/' || c.slug, w.locked,
                        (SELECT COUNT(*) FROM releases r WHERE r.work_id = w.id) AS releases,
-                       (SELECT COALESCE(MAX(r.size), 0) FROM releases r WHERE r.work_id = w.id) AS size
+                       (SELECT COALESCE(MAX(r.size), 0) FROM releases r WHERE r.work_id = w.id) AS size,
+                       {UNSEEDED} AS unseeded
                 FROM works w
                 JOIN categories c ON c.id = w.subcategory_id
                 JOIN categories p ON p.id = c.parent_id
@@ -249,6 +261,7 @@ class BrowseQueries(StoreBase):
                 path=row[6],
                 locked=bool(row[7]),
                 releases=row[8],
+                unseeded_size=row[10],
             )
             for row in rows
         ]
@@ -359,7 +372,11 @@ class BrowseQueries(StoreBase):
             release.texts = texts.get(release.id, [])
             release.presence = [
                 ReleasePresence(
-                    tracker=universe.trackers.get(tracker, (str(tracker), ""))[0],
+                    tracker=(
+                        universe.trackers.get(tracker)
+                        or universe.retired.get(tracker)
+                        or (str(tracker), "")
+                    )[0],
                     url=url,
                     source=source,
                     seen_at=seen_at,

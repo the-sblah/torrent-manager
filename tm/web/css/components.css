@@ -461,3 +461,17 @@ td.ellipsis { max-width: 26rem; overflow: hidden; text-overflow: ellipsis; white
 .ssh-checks li { overflow-wrap: anywhere; }
 .ssh-checks li.ok b { color: var(--ok); }
 .ssh-checks li.bad b { color: var(--danger); }
+
+/* Tracker health: an hourly uptime strip per address. */
+.health-table td { vertical-align: middle; }
+.uptime-strip { width: 336px; max-width: 40vw; height: 16px; display: block; }
+.uptime-up { fill: var(--ok); }
+.uptime-partial { fill: var(--warn); }
+.uptime-down { fill: var(--danger); }
+.uptime-none { fill: var(--border); }
+.health-latency { white-space: nowrap; }
+.health-detail td { background: var(--bg-sunken); font-size: var(--fs-sm); }
+.health-detail td:first-child { padding-left: var(--sp-6); }
+.health-latency svg { width: 90px; height: 20px; vertical-align: middle; margin-right: var(--sp-1); }
+.warn-text { color: var(--warn); }
+.danger-text { color: var(--danger); }

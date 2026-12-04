@@ -485,7 +485,8 @@ async function loadPage(slug, tab) {
     el('div', { class: 'lib-head' },
       el('h1', {}, tracker.name),
       el('span', { class: 'hint mono' }, tracker.slug),
-      tracker.prowlarr_synced ? el('span', { class: 'badge muted' }, 'prowlarr') : null),
+      tracker.prowlarr_synced ? el('span', { class: 'badge muted' }, 'prowlarr') : null,
+      tracker.retired ? el('span', { class: 'badge warn' }, 'retired') : null),
     nav,
     body);
   fill(root, node);
@@ -565,8 +566,26 @@ function identityCard(tracker) {
         }, 'Remove'))))
       : el('p', { class: 'hint' }, 'No hosts: no torrent is attributed to this tracker.'),
     addHost,
+    el('h3', {}, 'Retired'),
+    el('p', { class: 'hint' },
+      'A tracker that is gone for good. Its torrents no longer count as a live copy of your '
+      + 'library, and the library leaves it out of with / ignored / without.'),
+    el('div', { class: 'card-actions' },
+      el('button', { class: 'small', onClick: () => setRetired(tracker, !tracker.retired) },
+        tracker.retired ? 'Count it again' : 'Mark as retired')),
     el('div', { class: 'card-actions danger-zone' },
       el('button', { class: 'small danger', onClick: () => deleteTracker(tracker) }, 'Delete tracker')));
+}
+
+async function setRetired(tracker, retired) {
+  try {
+    await api.put(`trackers/${encodeURIComponent(tracker.slug)}/retired`, { retired });
+    toast('ok', retired ? 'Tracker retired' : 'Tracker counted again');
+    onChanged();
+    reload();
+  } catch (err) {
+    reportError(err, 'Could not change the tracker');
+  }
 }
 
 async function removeHost(tracker, host) {

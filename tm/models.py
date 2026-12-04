@@ -440,6 +440,9 @@ class Tracker(APIModel):
     prowlarr_synced: bool = False
     hosts: list[str] = omit_empty(factory=list)
     policy: Policy | None = omit_empty(None)
+    # Gone for good: its torrents are no live copy, and the library leaves
+    # it out of WITH / IGNORED / WITHOUT.
+    retired: bool = False
 
     # Aggregates.
     torrents: int = 0
@@ -769,6 +772,57 @@ class WorkRow(APIModel):
     episodes: int = 0
     trackers: TrackerCounts = Field(default_factory=TrackerCounts)
     locked: bool = False
+    # Bytes of its files on disk that no live torrent holds.
+    unseeded_size: int = 0
+
+
+class DiskStatus(APIModel):
+    """The last disk scan, and what it found unseeded."""
+
+    enabled: bool = False
+    running: bool = False
+    started_at: int = 0
+    finished_at: int = 0
+    items: int = 0
+    torrents: int = 0
+    missing: int = 0
+    error: str = ""
+    unseeded_items: int = 0
+    unseeded_size: int = 0
+
+
+class HealthBucket(APIModel):
+    """One hour of probes of one target."""
+
+    start: int = 0
+    probes: int = 0
+    ok: int = 0
+    # Mean answer time of the probes that got an answer, in milliseconds.
+    ms: int = 0
+
+
+class HealthTarget(APIModel):
+    """One probed address of a tracker: its site, or an announce host."""
+
+    kind: str = ""
+    target: str = ""
+    up: bool = False
+    last_at: int = 0
+    last_status: int = 0
+    last_ms: int = 0
+    last_error: str = ""
+    # Share of probes that got an answer, None without any in the window.
+    uptime_24h: float | None = None
+    uptime_7d: float | None = None
+    uptime_30d: float | None = None
+    hours: list[HealthBucket] = Field(default_factory=list)
+
+
+class TrackerHealth(APIModel):
+    slug: str = ""
+    name: str = ""
+    retired: bool = False
+    targets: list[HealthTarget] = Field(default_factory=list)
 
 
 class TrackerState(APIModel):

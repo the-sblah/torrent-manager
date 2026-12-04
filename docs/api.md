@@ -219,6 +219,7 @@ POST   /api/v1/trackers                  manual tracker (not in Prowlarr); slug 
 GET    /api/v1/trackers/{slug}           one tracker, as in the list
 PUT    /api/v1/trackers/{slug}           name, site; hosts listed are added
 DELETE /api/v1/trackers/{slug}           torrents keep existing, unattributed
+PUT    /api/v1/trackers/{slug}/retired   {retired}: gone for good, out of the library counts
 POST   /api/v1/trackers/{slug}/hosts     {host}: bind an announce host, re-attributing its torrents
 DELETE /api/v1/trackers/{slug}/hosts/{host}  unbind one of this tracker's hosts
 GET    /api/v1/flaresolverr              {url}: where FlareSolverr answers, '' unset
@@ -249,6 +250,8 @@ PUT    /api/v1/trackers/{slug}/subcategories  {states: {subcategory id: allowed|
 PUT    /api/v1/trackers/{slug}/policy    min_seed_time, min_ratio, hnr_window, …
 GET    /api/v1/trackers/{slug}/categories
 GET    /api/v1/trackers/unattributed     announce hosts bound to no tracker
+GET    /api/v1/trackers/health           each site and announce host: up now, uptime 24 h / 7 d / 30 d, the week hour by hour
+POST   /api/v1/trackers/health/run       probe now
 GET    /api/v1/trackers/{slug}/usage      qBittorrent categories and tags in use
 GET    /api/v1/trackers/{slug}/upload     that tracker's upload rules
 PUT    /api/v1/trackers/{slug}/upload     set them
@@ -438,7 +441,7 @@ Everything under `/api/v1/library/`; [library.md](library.md) explains what it m
 | `DELETE library/categories/{id}?move_to=` | `move_to` is a subcategory id or `unsorted`; required when it holds works. |
 | `PUT library/categories/{id}/qbit` | `{primary, aliases}`, replacing the subcategory's names. 409 names the owner of a taken one. |
 | `GET library/qbit-categories` | qBittorrent names in use, with what each maps to. |
-| `GET library/works?category=&q=&sort=&cursor=` | One row per title, with `trackers: {present, ignored, missing}`. `category` is a path; a top-level one covers its subcategories. |
+| `GET library/works?category=&q=&sort=&unseeded=&cursor=` | One row per title, with `trackers: {present, ignored, missing}`. `category` is a path; a top-level one covers its subcategories. |
 | `GET library/works/{id}` | One title: every tracker's state and why, the season/volume tree, releases. |
 | `GET library/works/{id}/texts` | Every text of its releases: `{release, kind, body}` with kind `lacale`, `sharewood`, `nfo`, or `screenshots` (pasted when preparing an upload). |
 | `GET image-domains` | The decided image sites: `{domain, state, decided_at}`, state `allowed` or `blocked`. |
@@ -453,6 +456,7 @@ Everything under `/api/v1/library/`; [library.md](library.md) explains what it m
 | `GET library/releases/{id}/texts/{kind}` | A description or NFO: `sharewood`, `lacale`, `nfo`. |
 | `GET library/qbit/mismatches`, `POST library/qbit/apply` | Held torrents whose qBittorrent category disagrees with their subcategory; set them. |
 | `POST library/sync` | Run the held-torrent sync now. |
+| `GET library/disk`, `POST library/disk/run` | The last disk scan and what it found unseeded; scan now. |
 | `GET / PUT / DELETE library/tmdb` | The key (write-only), language, and how far the lookups are. |
 | `POST library/tmdb/run` | Start a lookup pass now. |
 | `GET library/works/{id}/tmdb`, `POST …/tmdb/search`, `POST …/tmdb`, `DELETE …/tmdb` | Candidates, a manual search, a pick, and "look it up again". |

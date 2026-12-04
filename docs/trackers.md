@@ -293,6 +293,24 @@ hash check and re-downloads terabytes, so the tool suggests and the operator dec
 The piece-hash proof makes the suggestion much stronger; it does not change who
 decides.
 
+## Health
+
+Every `health.interval` (5 minutes), tm asks each tracker's site (`site_url`) and each
+announce host its torrents use for the **root page** — `https://host/`, never the announce
+path, so no passkey is ever sent — without following redirects. Any answer below HTTP 500
+is **up**: a login page, a 404 from an announce host or a Cloudflare challenge all prove
+the host is there. A 5xx (Cloudflare's 52x included), a timeout, a TLS or DNS failure is
+**down**.
+
+The **Health** card on the Trackers page shows, per address: the state now, the uptime
+over 24 hours, 7 and 30 days, the last week hour by hour (green: every probe answered,
+amber: some did, red: none), and the answer time. Probes are kept `health.retain` (90
+days). They go out from where tm runs, not through a client's VPN.
+
+The site and the announce hosts are probed apart because they fail apart: a tracker whose
+site is down for maintenance usually still tracks, and one whose announce host is gone
+seeds nothing whatever its site shows.
+
 ## Aggregation
 
 Per-tracker rollups come from `rollup_hourly` with `scope = 'tracker'`, written by the

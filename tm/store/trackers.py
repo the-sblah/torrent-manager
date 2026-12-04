@@ -29,7 +29,7 @@ __all__ = [
 TRACKER_SELECT = """
     SELECT k.id, k.slug, k.name, k.site_url, k.prowlarr_id, k.prowlarr_synced,
            p.min_seed_time_s, p.min_ratio, p.hnr_window_s, p.target_ratio,
-           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,'')
+           p.max_active, COALESCE(p.require_both,0), COALESCE(p.notes,''), k.retired
     FROM trackers k
     LEFT JOIN tracker_policies p ON p.tracker_id = k.id"""
 
@@ -87,6 +87,7 @@ def scan_tracker(row: sqlite3.Row) -> Tracker:
         site_url=row[3] or "",
         prowlarr_id=row[4] or 0,
         prowlarr_synced=bool(row[5]),
+        retired=bool(row[13]),
     )
     tracker.policy = Policy(
         min_seed_time=row[6],
@@ -188,6 +189,12 @@ class TrackerQueries(StoreBase):
         )
         self.bump_revision()
         return tracker_id
+
+    async def set_tracker_retired(self, tracker_id: int, retired: bool) -> None:
+        await self.execute(
+            "UPDATE trackers SET retired = ? WHERE id = ?", (int(retired), tracker_id)
+        )
+        self.bump_revision()
 
     async def delete_tracker(self, slug: str) -> None:
         """Remove a tracker.

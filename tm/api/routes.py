@@ -413,12 +413,41 @@ class PolicyBody(Body):
     notes: str = ""
 
 
+class RetiredBody(Body):
+    retired: bool
+
+
+@write.put("/trackers/{slug}/retired")
+async def set_retired(slug: str, body: RetiredBody, deps: DepsDep) -> dict[str, Any]:
+    """A retired tracker is gone for good: its torrents are no live copy."""
+    tracker = await deps.store.get_tracker(slug)
+    await deps.store.set_tracker_retired(tracker.id, body.retired)
+    return (await deps.store.get_tracker(slug)).model_dump()
+
+
 @write.put("/trackers/{slug}/policy")
 async def set_policy(slug: str, body: PolicyBody, deps: DepsDep) -> dict[str, Any]:
     tracker = await deps.store.get_tracker(slug)
     await deps.store.set_policy(tracker.id, Policy(**body.model_dump()))
     trigger_risk(deps)
     return (await deps.store.get_tracker(slug)).model_dump()
+
+
+@read.get("/trackers/health")
+async def tracker_health(deps: DepsDep) -> dict[str, Any]:
+    """Whether each tracker's site and announce hosts answered, lately."""
+    enabled = deps.health is not None and deps.health.enabled
+    trackers = await deps.store.tracker_health(int(time.time()))
+    return {"enabled": enabled, **items([t.model_dump() for t in trackers])}
+
+
+@write.post("/trackers/health/run")
+async def run_tracker_health(deps: DepsDep) -> dict[str, bool]:
+    """Probe now rather than at the next tick."""
+    if deps.health is None or not deps.health.enabled:
+        raise ValidationError("tracker probes are off; see health.interval")
+    deps.health.trigger()
+    return {"ok": True}
 
 
 @read.get("/trackers/unattributed")
