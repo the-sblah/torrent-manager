@@ -25,7 +25,7 @@ import httpx
 from tm import logging as tm_logging
 from tm.library.parse import title_key
 from tm.store import NotFoundError, Store, TmdbCandidate, TmdbConfig, TmdbTarget
-from tm.tmdb import TmdbClient, TmdbError, TmdbNotConfigured, TmdbNotFound
+from tm.tmdb import TmdbClient, TmdbError, TmdbNotConfigured, TmdbNotFound, TmdbStopped
 
 __all__ = ["TmdbLookup", "confident", "poster_dir"]
 
@@ -77,6 +77,9 @@ class TmdbLookup:
         self.pace = pace
         self._log = tm_logging.get("tmdb")
         self._wake = asyncio.Event()
+        # Why the last pass stopped short, for Settings: a refused key or a
+        # rate limit. Empty once a pass gets through.
+        self.error = ""
 
     def trigger(self) -> None:
         self._wake.set()
@@ -106,40 +109,46 @@ class TmdbLookup:
             except Exception as err:
                 self._log.error("tmdb pass failed", error=str(err))
             else:
-                if done:
+                if done and not self.error:
                     # More may be waiting; carry on soon rather than in ten
-                    # minutes, still paced by the client.
+                    # minutes, still paced by the client. A pass that was
+                    # stopped waits the full interval, or a saved key.
                     wait = 5.0
 
     async def once(self, limit: int = PER_PASS) -> int:
         """Look up to ``limit`` works up; how many were looked at."""
         cfg = await self._config()
         if cfg is None:
+            self.error = ""
             return 0
         targets = await self.store.tmdb_targets(limit)
         if not targets:
             return 0
         client = self._client(cfg)
-        matched = 0
+        matched = looked = 0
+        self.error = ""
         try:
             for target in targets:
                 try:
                     if await self._look_up(client, target):
                         matched += 1
+                    looked += 1
+                except TmdbStopped as err:
+                    # Says nothing about this title, so it is not marked.
+                    self.error = str(err)
+                    self._log.warning("tmdb pass stopped", error=self.error)
+                    break
                 except TmdbError as err:
                     self._log.warning("tmdb lookup failed", work=target.id, error=str(err))
-                    # A refused key or a rate limit stops the pass and says
-                    # nothing about this title, so it is not marked.
-                    if "refused" in str(err) or "rate limited" in str(err):
-                        break
+                    looked += 1
                     # Anything else backs this title off. Left pending, it
                     # would be first in the very next pass, and a title
                     # that always fails would be looked up forever.
                     await self.store.tmdb_failed(target.id)
         finally:
             await client.aclose()
-        self._log.info("tmdb pass", looked=len(targets), matched=matched)
-        return len(targets)
+        self._log.info("tmdb pass", looked=looked, matched=matched)
+        return looked
 
     async def _look_up(self, client: TmdbClient, target: TmdbTarget) -> bool:
         if target.tmdb_id:

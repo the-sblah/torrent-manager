@@ -23,6 +23,7 @@ def test_defaults_match_the_documented_values() -> None:
     assert cfg.actions.max_batch == 500
     assert cfg.security.cookie_secure is True
     assert cfg.metrics.path == "/metrics"
+    assert cfg.server.sse_backlog == 20
 
 
 def test_missing_file_is_not_an_error(tmp_path, monkeypatch) -> None:
@@ -220,3 +221,12 @@ def test_locate_finds_cwd_config(tmp_path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
     (tmp_path / "config.yaml").touch()
     assert config.locate("") == "config.yaml"
+
+
+def test_a_zero_sse_backlog_is_rejected() -> None:
+    from tm.config import validate
+
+    cfg = Config()
+    cfg.server.sse_backlog = 0
+    with pytest.raises(ConfigError, match="sse_backlog"):
+        validate(cfg)

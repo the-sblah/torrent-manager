@@ -39,6 +39,7 @@ server:
   read_timeout: 15s
   write_timeout: 30s              # generous: covers .torrent uploads
   shutdown_grace: 10s
+  sse_backlog: 20                 # live-update deltas kept for reconnects (~1 min); bounds memory
   tls:
     cert_file: ""                 # both empty = plain HTTP (terminate TLS upstream)
     key_file: ""

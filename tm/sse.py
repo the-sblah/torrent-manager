@@ -68,8 +68,10 @@ EVENT_SHUTDOWN = "shutdown"
 #: fills the log of whatever proxy sits in front.
 RECONNECT_MS = 10_000
 
-#: How many published deltas are retained for reconnects.
-DEFAULT_BACKLOG = 512
+#: How many published deltas are retained for reconnects. Each holds every
+#: torrent changed in one poll (hundreds on a busy instance, as seeding time
+#: ticks), so 20 polls, about a minute, is kept rather than 512 (~1.3 GB).
+DEFAULT_BACKLOG = 20
 #: Minimum gap between flushes to one client, so a burst on a busy instance
 #: cannot flood a slow browser.
 DEFAULT_COALESCE = 0.5

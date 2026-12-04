@@ -404,6 +404,7 @@ async def get_tmdb(deps: DepsDep) -> dict[str, Any]:
     except NotFoundError:
         out = {"configured": False}
     out["backlog"] = await deps.store.tmdb_backlog()
+    out["error"] = deps.tmdb.error if deps.tmdb is not None else ""
     return out
 
 

@@ -244,9 +244,14 @@ async def test_a_refused_key_stops_the_pass(store: Store, seeded, lookup, fake) 
     await file(store, seeded, "Boss.Level.2021.1080p", "video/movies", "e" * 40)
     await file(store, seeded, "Nothing.2020.1080p", "video/movies", "f" * 40)
     fake.refuse = True
-    await lookup.once()
+    assert await lookup.once() == 0, "nothing looked at: the loop waits the full interval"
     assert len(fake.requests) == 1, "stopped at the first refusal"
     assert (await store.tmdb_backlog())["pending"] == 2, "left for the next pass"
+    assert "refused" in lookup.error
+
+    fake.refuse = False
+    assert await lookup.once() == 2
+    assert lookup.error == "", "a pass that gets through clears it"
 
 
 # ── The key ──────────────────────────────────────────────────────────────

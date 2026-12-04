@@ -279,7 +279,13 @@ class Service:
         # forth between runs.
         indexers.sort(key=lambda i: i.id)
 
-        claimed_slug: dict[str, int] = {}
+        # An indexer keeps the slug it was first stored under. Deriving it
+        # afresh breaks once a tracker is removed: generic Torznab
+        # definitions all derive "torznab", so freeing that key made the
+        # next one claim it and fork a duplicate tracker. Pre-claiming the
+        # stored slugs also keeps a new indexer off an existing one's row.
+        known = await self.store.prowlarr_slugs()
+        claimed_slug: dict[str, int] = {slug: pid for pid, slug in known.items()}
         claimed_host: dict[str, int] = {}
 
         for indexer in indexers:
@@ -289,7 +295,9 @@ class Service:
                 continue
             result.indexers += 1
             try:
-                await self._sync_indexer(indexer, claimed_slug, claimed_host, result)
+                await self._sync_indexer(
+                    indexer, known.get(indexer.id, ""), claimed_slug, claimed_host, result
+                )
             except Exception as err:
                 label = indexer.name or slug_for(indexer) or str(indexer.id)
                 result.failed.append(IndexerError(tracker=label, error=str(err)))
@@ -327,6 +335,7 @@ class Service:
     async def _sync_indexer(
         self,
         indexer: prowlarr.Indexer,
+        stored_slug: str,
         claimed_slug: dict[str, int],
         claimed_host: dict[str, int],
         result: SyncResult,
@@ -336,7 +345,7 @@ class Service:
         Everything it can fail at is scoped to that indexer, so the caller
         can carry on with the next one.
         """
-        slug = slug_for(indexer)
+        slug = stored_slug or slug_for(indexer)
         if not slug:
             raise ValueError(f"indexer {indexer.id} has no name to derive a key from")
 

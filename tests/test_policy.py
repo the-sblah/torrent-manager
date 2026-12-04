@@ -121,6 +121,42 @@ def test_a_met_obligation_is_never_breached_however_late() -> None:
     assert verdict.risk == RISK_NONE
 
 
+def test_a_torrent_that_never_downloaded_owes_nothing() -> None:
+    verdict = evaluate(
+        torrent(state="stalledDL", downloaded=0, progress=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, min_seed_time=3 * DAY, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_NONE
+
+
+def test_a_cross_seed_with_no_download_owes_nothing() -> None:
+    verdict = evaluate(
+        torrent(downloaded=0, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_NONE
+
+
+def test_a_partial_cross_seed_that_fetched_a_few_files_owes_nothing() -> None:
+    verdict = evaluate(
+        torrent(size=10_000, downloaded=50, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_NONE
+
+
+def test_a_real_download_still_owes_its_seed() -> None:
+    verdict = evaluate(
+        torrent(size=10_000, downloaded=10_000, progress=1.0, ratio=0.0, added_on=NOW - 30 * DAY),
+        Policy(min_ratio=1.0, hnr_window=7 * DAY),
+        at(),
+    )
+    assert verdict.risk == RISK_BREACHED
+
+
 # ── At risk ──────────────────────────────────────────────────────────────
 
 
@@ -236,3 +272,40 @@ def test_human_duration(seconds: int, text: str) -> None:
 def test_human_duration_is_sign_agnostic() -> None:
     """It renders "3d ago" as well as "3d to go"."""
     assert human_duration(-5400) == human_duration(5400)
+
+
+def test_seeding_that_reaches_the_seed_time_before_the_deadline_is_watch() -> None:
+    """Seed time grows by itself while seeding: 9d18h of 10d with 21h of
+    window left gets there, whatever the upload rate."""
+    verdict = evaluate(
+        torrent(
+            ratio=0.25,
+            seeding_time=9 * DAY + 18 * 3600,
+            added_on=NOW - (14 * DAY - 21 * 3600),
+        ),
+        Policy(min_ratio=1.0, min_seed_time=10 * DAY, hnr_window=14 * DAY),
+        at(rate=0.0),
+    )
+    assert verdict.risk == RISK_WATCH
+
+
+def test_seed_time_that_cannot_be_reached_in_time_is_at_risk() -> None:
+    verdict = evaluate(
+        torrent(ratio=0.25, seeding_time=5 * DAY, added_on=NOW - (14 * DAY - 21 * 3600)),
+        Policy(min_ratio=1.0, min_seed_time=10 * DAY, hnr_window=14 * DAY),
+        at(rate=0.0),
+    )
+    assert verdict.risk == RISK_AT_RISK
+
+
+def test_require_both_needs_both_halves_on_track() -> None:
+    """With require_both, reaching the seed time in time is not enough while
+    the ratio has no path."""
+    verdict = evaluate(
+        torrent(
+            ratio=0.25, seeding_time=9 * DAY + 18 * 3600, added_on=NOW - (14 * DAY - 21 * 3600)
+        ),
+        Policy(min_ratio=1.0, min_seed_time=10 * DAY, hnr_window=14 * DAY, require_both=True),
+        at(rate=0.0),
+    )
+    assert verdict.risk == RISK_AT_RISK

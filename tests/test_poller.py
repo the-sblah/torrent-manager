@@ -14,7 +14,7 @@ import pytest
 
 from tests.fake_qbit import FakeQbit
 from tm.config import Config
-from tm.models import INSTANCE_OK, INSTANCE_UNAUTHORISED, INSTANCE_UNREACHABLE, Instance
+from tm.models import INSTANCE_OK, INSTANCE_UNAUTHORISED, INSTANCE_UNREACHABLE, Instance, Torrent
 from tm.poller import Poller
 from tm.poller.poller import changed_fields, to_model
 from tm.qbit import MainData, Pool
@@ -102,6 +102,20 @@ def test_removals_are_reported_once() -> None:
     # Removing it again says nothing: it is already gone.
     _, removed = view.apply(sync(rid=3, removed=["a"]))
     assert removed == []
+
+
+def test_a_hybrid_torrent_is_removed_under_its_v1_hash() -> None:
+    """qBittorrent keys a hybrid torrent by its truncated v2 hash; the store
+    keys it by v1, so a removal must be reported under v1 to match a row."""
+    view = View()
+    v2 = "f" * 64
+    view.apply(
+        sync(
+            full=True, torrents={v2[:40]: {"name": "H", "infohash_v1": "a" * 40, "infohash_v2": v2}}
+        )
+    )
+    _, removed = view.apply(sync(rid=2, removed=[v2[:40]]))
+    assert removed == ["a" * 40]
 
 
 def test_reset_forces_a_full_resync() -> None:
@@ -262,6 +276,30 @@ async def test_a_removed_torrent_leaves_the_mirror(
     assert (await store.query_torrents(Filter())).total == 0
 
 
+async def test_a_full_resync_drops_rows_the_instance_no_longer_has(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    """A torrent removed while tm was down never appears in a removal list;
+    the full resync after a restart is what notices it is gone."""
+    worker = await worker_for(polling)
+    await worker.poll()
+    await store.upsert_torrents(worker.instance.id, [Torrent(hash="gone0000", name="Gone")])
+    worker.view.reset()
+    await worker.poll()
+    assert {t.hash for t in (await store.query_torrents(Filter())).items} == {"aaaa1111"}
+
+
+async def test_an_empty_full_resync_does_not_wipe_the_mirror(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    worker = await worker_for(polling)
+    await worker.poll()
+    fake.torrents = {}
+    worker.view.reset()
+    await worker.poll()
+    assert (await store.query_torrents(Filter())).total == 1
+
+
 async def test_a_successful_poll_marks_the_instance_ok(polling: Poller, store: Store) -> None:
     worker = await worker_for(polling)
     await worker.poll()
@@ -399,3 +437,39 @@ async def test_reconcile_is_idempotent(polling: Poller) -> None:
     await polling._reconcile()
     assert next(iter(polling._workers.values()))[0] is first
     await polling._stop_all()
+
+
+async def test_attribution_reaches_hybrid_torrents_and_survives_a_404(
+    polling: Poller, store: Store, fake: FakeQbit
+) -> None:
+    from tm.models import TorrentRef
+
+    v2 = "bbbb2222" * 8
+    # qBittorrent keys a hybrid torrent by its truncated v2 infohash.
+    fake.torrents = {
+        v2[:40]: {
+            "infohash_v1": "bbbb1111",
+            "infohash_v2": v2,
+            "name": "Hybrid",
+            "size": 1,
+            "state": "uploading",
+        },
+        "cccc1111": {"infohash_v1": "cccc1111", "name": "Plain", "size": 1, "state": "uploading"},
+    }
+    worker = await worker_for(polling)
+    await worker.poll()
+    instance_id = (await store.list_instances())[0].id
+    for torrent_hash in ("bbbb1111", "cccc1111"):
+        announces = await store.torrent_trackers(
+            TorrentRef(instance=instance_id, hash=torrent_hash)
+        )
+        assert [a.host for a in announces] == ["tracker.example"], torrent_hash
+
+    # A torrent qBittorrent no longer answers for does not stop the others.
+    del fake.torrents["cccc1111"]
+    fake.torrents["dddd1111"] = {"infohash_v1": "dddd1111", "name": "New", "size": 1}
+    await store.execute("UPDATE torrents SET trackers_at = 0")
+    worker.last_tracker = 0
+    await worker.poll()
+    announces = await store.torrent_trackers(TorrentRef(instance=instance_id, hash="dddd1111"))
+    assert [a.host for a in announces] == ["tracker.example"]

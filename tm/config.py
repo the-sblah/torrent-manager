@@ -49,6 +49,9 @@ class Server(_Section):
     read_timeout: Duration = timedelta(seconds=15)
     write_timeout: Duration = timedelta(seconds=30)
     shutdown_grace: Duration = timedelta(seconds=10)
+    # Torrent deltas kept for browsers that reconnect; older ones resync.
+    # Each holds every torrent changed in one poll, so this bounds memory.
+    sse_backlog: int = 20
     tls: TLS = Field(default_factory=TLS)
 
 
@@ -283,6 +286,8 @@ def validate(cfg: Config) -> None:
     if not 0 <= cfg.database.maintenance_hour <= 23:
         problems.append("database.maintenance_hour must be 0-23")
 
+    if cfg.server.sse_backlog < 1:
+        problems.append("server.sse_backlog must be at least 1")
     if cfg.poll.interval < timedelta(seconds=1):
         problems.append("poll.interval must be at least 1s")
     if cfg.poll.backoff_min <= timedelta(0) or cfg.poll.backoff_max < cfg.poll.backoff_min:

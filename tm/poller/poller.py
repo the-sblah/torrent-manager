@@ -25,7 +25,7 @@ from tm.models import (
     TorrentTracker,
     state_group,
 )
-from tm.qbit import BannedError, Client, UnauthorisedError
+from tm.qbit import BannedError, Client, QbitError, UnauthorisedError, qbit_id
 from tm.qbit import Config as QbitConfig
 from tm.qbit import Pool as ClientPool
 from tm.qbit.view import FIELD_MAP, View
@@ -221,6 +221,16 @@ class _Worker:
             metrics.instance_resyncs.labels(instance=self.instance.name).inc()
 
         changed, removed = self.view.apply(data)
+        if data.full_update:
+            # A full update lists everything the instance holds; rows the
+            # store still has beyond that vanished while nobody was looking,
+            # across a restart for instance.
+            # An empty list is far likelier a glitch than an instance
+            # emptied by hand, and acting on it would wipe the mirror.
+            present = {t.hash for t in self.view.all()}
+            if present:
+                known = await self.poller.store.instance_hashes(self.instance.id)
+                removed = sorted(set(removed) | (known - present))
         await self._apply_changes(changed, removed)
         self._update_gauges()
 
@@ -299,8 +309,14 @@ class _Worker:
         hashes = await self.poller.store.stale_attributions(
             self.instance.id, cutoff, ATTRIBUTION_BATCH
         )
-        for torrent_hash in hashes:
-            announces = await client.trackers(torrent_hash)
+        for torrent_hash, hash_v2 in hashes:
+            try:
+                announces = await client.trackers(qbit_id(torrent_hash, hash_v2))
+            except QbitError as err:
+                # One torrent qBittorrent will not answer for must not hold
+                # up the batch: it sorts first, so it would every cycle.
+                self._log.warning("reading a torrent's trackers", hash=torrent_hash, error=str(err))
+                continue
             await self.poller.store.set_torrent_trackers(
                 TorrentRef(instance=self.instance.id, hash=torrent_hash),
                 [

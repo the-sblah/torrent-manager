@@ -267,6 +267,42 @@ async def test_colliding_slugs_are_disambiguated(configured: Store, monkeypatch)
     assert any("derive the key" in w for w in result.warnings)
 
 
+async def test_an_indexer_keeps_its_slug_once_a_namesake_is_gone(
+    configured: Store, monkeypatch
+) -> None:
+    """Generic Torznab definitions all derive "torznab". Removing the
+    tracker holding that key must not fork the next one into a duplicate."""
+    first = indexer(1, "Gone", definition="Torznab")
+    second = indexer(2, "Kept", definition="Torznab")
+    service = Service(configured)
+    patched(service, FakeProwlarr([first, second]), monkeypatch)
+    await service.sync()
+    assert {k.slug for k in await configured.list_trackers()} == {"torznab", "torznab-2"}
+
+    await configured.delete_tracker("torznab")
+    patched(service, FakeProwlarr([second]), monkeypatch)
+    result = await service.sync()
+    trackers = await configured.list_trackers()
+    assert [(k.slug, k.prowlarr_id) for k in trackers] == [("torznab-2", 2)]
+    assert not result.warnings
+
+
+async def test_a_new_indexer_does_not_take_a_stored_slug(configured: Store, monkeypatch) -> None:
+    service = Service(configured)
+    patched(service, FakeProwlarr([indexer(5, "Late", definition="Torznab")]), monkeypatch)
+    await service.sync()
+    patched(
+        service,
+        FakeProwlarr(
+            [indexer(2, "Early", definition="Torznab"), indexer(5, "Late", definition="Torznab")]
+        ),
+        monkeypatch,
+    )
+    await service.sync()
+    slugs = {k.slug: k.prowlarr_id for k in await configured.list_trackers()}
+    assert slugs == {"torznab": 5, "torznab-2": 2}
+
+
 async def test_a_contested_host_keeps_its_first_claim(configured: Store, monkeypatch) -> None:
     """Reassigning on every sync would flip thousands of torrents'
     attribution back and forth."""

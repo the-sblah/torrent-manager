@@ -22,7 +22,8 @@
 .brand img { width: 20px; height: 20px; }
 
 .topbar nav { display: flex; gap: var(--sp-1); }
-.topbar nav button[aria-current="page"] {
+.topbar nav button[aria-current="page"],
+.topbar nav a[aria-current="page"] {
   background: var(--accent-soft);
   color: var(--accent);
   border-color: transparent;
@@ -138,13 +139,15 @@ dl.kv dd { margin: 0; word-break: break-word; }
      rather than taking the page with them. */
   .app { grid-template-rows: auto auto 1fr; }
   .topbar { gap: var(--sp-2); flex-wrap: wrap; padding-block: var(--sp-2); }
+  /* The views get the second row as a 3 × 2 grid: a single scrolling row
+     hid the last ones with nothing to say they were there. */
   .topbar nav {
     order: 1;
     flex: 1 0 100%;
-    overflow-x: auto;
-    scrollbar-width: none;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
   }
-  .topbar nav a { flex: none; }
+  .topbar nav a { text-align: center; padding-inline: var(--sp-1); }
 }
 
 /* Nav entries are links so they behave like links, but they read as the

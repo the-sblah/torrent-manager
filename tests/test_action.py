@@ -368,6 +368,8 @@ async def test_preflight_reports_open_obligations(
                 hash="bbbb2222",
                 name="Some.Album.FLAC",
                 size=400_000_000,
+                progress=1.0,
+                downloaded=400_000_000,
                 state="uploading",
                 ratio=0.4,
                 added_on=int(time.time()) - 86400,

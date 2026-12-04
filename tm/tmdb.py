@@ -19,7 +19,15 @@ import httpx
 
 from tm.store import TmdbCandidate
 
-__all__ = ["API", "IMAGES", "TmdbClient", "TmdbError", "TmdbNotConfigured", "TmdbNotFound"]
+__all__ = [
+    "API",
+    "IMAGES",
+    "TmdbClient",
+    "TmdbError",
+    "TmdbNotConfigured",
+    "TmdbNotFound",
+    "TmdbStopped",
+]
 
 API = "https://api.themoviedb.org/3"
 IMAGES = "https://image.tmdb.org/t/p"
@@ -29,6 +37,11 @@ PACE = 0.25
 
 class TmdbError(Exception):
     pass
+
+
+class TmdbStopped(TmdbError):
+    """An answer that says nothing about the title asked for — a refused
+    key, a rate limit — and would be the same for the next one."""
 
 
 class TmdbNotConfigured(TmdbError):
@@ -106,11 +119,11 @@ class TmdbClient:
         except httpx.HTTPError as err:
             raise TmdbError(f"tmdb: {path}: {err}") from err
         if response.status_code == 401:
-            raise TmdbError("tmdb: the API key was refused")
+            raise TmdbStopped("tmdb: the API key was refused")
         if response.status_code == 429:
             # Rate limited despite the pacing: back off and let the next
             # pass try again rather than hammering.
-            raise TmdbError("tmdb: rate limited")
+            raise TmdbStopped("tmdb: rate limited")
         if response.status_code == 404:
             raise TmdbNotFound(f"tmdb: {path}: not found")
         if response.status_code >= 400:

@@ -219,6 +219,9 @@ read access token. Movies and series are then looked up in the background, paced
   same year where there is one;
 - anything less waits on the title's page as candidates, with a search box.
 
+A refused key or a rate limit stops the pass without marking any title; lookups then
+wait ten minutes, or until the key is saved again, and Settings shows why.
+
 A match brings a canonical title, an overview and a poster. A work you edited keeps its
 title — unless you pick the match yourself. Either way it keeps answering to its old
 names.

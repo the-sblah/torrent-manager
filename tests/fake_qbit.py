@@ -153,6 +153,8 @@ class FakeQbit:
         if path == "torrents/export":
             return httpx.Response(200, content=self.export_data)
         if path == "torrents/trackers":
+            if request.url.params.get("hash") not in self.torrents:
+                return httpx.Response(404, text="Not Found")
             return httpx.Response(
                 200,
                 json=[

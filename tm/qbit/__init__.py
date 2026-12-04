@@ -15,7 +15,7 @@ from tm.qbit.client import (
     compare_versions,
 )
 from tm.qbit.pool import Pool
-from tm.qbit.view import FIELD_MAP, View
+from tm.qbit.view import FIELD_MAP, View, qbit_id
 
 __all__ = [
     "FIELD_MAP",
@@ -33,4 +33,5 @@ __all__ = [
     "UnauthorisedError",
     "View",
     "compare_versions",
+    "qbit_id",
 ]

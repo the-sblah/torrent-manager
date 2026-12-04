@@ -202,8 +202,9 @@ async def test_sync_main_data_full_and_incremental(client: Client) -> None:
     assert delta.full_update is False
 
 
-async def test_trackers_filters_the_pseudo_entries(client: Client) -> None:
+async def test_trackers_filters_the_pseudo_entries(client: Client, fake: FakeQbit) -> None:
     """DHT, PeX and LSD are not trackers and would pollute attribution."""
+    fake.torrents["abc"] = {"name": "x"}
     trackers = await client.trackers("abc")
     assert [t.url for t in trackers] == ["https://tracker.example/abc/announce"]
     assert trackers[0].status == 2

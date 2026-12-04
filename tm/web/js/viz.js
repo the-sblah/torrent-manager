@@ -27,13 +27,6 @@ export function svg(tag, attrs = {}, ...children) {
   return node;
 }
 
-/** Rough text width, for deciding whether a direct label fits at all.
-    Deliberately conservative: a label that would not fit is dropped to the
-    legend and the table view rather than clipped. */
-export function approxTextWidth(text, fontSize) {
-  return String(text).length * fontSize * 0.58;
-}
-
 // ── Axis ticks ────────────────────────────────────────────────────────────
 
 const UNITS = [
@@ -125,6 +118,9 @@ export function distribution(slices, { total, valueLabel = (v) => String(v), wid
     viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none',
     role: 'img', 'aria-label': present.map((s) => `${s.label}: ${s.value}`).join(', ') || 'no data',
   });
+  // Labels sit in HTML over the bar: text inside the stretched SVG would be
+  // scaled with it and come out distorted.
+  const labels = el('div', { class: 'dist-labels', 'aria-hidden': 'true' });
 
   if (sum > 0) {
     // A rounded clip on the whole bar gives the outer data-ends their 4px
@@ -143,22 +139,25 @@ export function distribution(slices, { total, valueLabel = (v) => String(v), wid
       group.appendChild(svg('rect', {
         x, y: 0, width: drawn, height, fill: slice.color,
       }));
-
-      // Direct labels are mandatory relief for the sub-3:1 light slots, but
-      // only where the text actually fits with padding: a clipped label is
-      // worse than none, and the table view keeps every value reachable.
-      const text = valueLabel(slice.value);
-      if (drawn >= approxTextWidth(text, 11) + 16) {
-        group.appendChild(svg('text', {
-          x: x + drawn / 2, y: height / 2 + 4,
-          'text-anchor': 'middle', 'font-size': 11, 'font-weight': 600,
-          fill: readableInk(slice.color),
-        }, text));
-      }
+      labels.appendChild(el('span', {
+        style: `left:${(x / width) * 100}%;width:${(drawn / width) * 100}%;color:${readableInk(slice.color)}`,
+      }, el('span', {}, valueLabel(slice.value))));
       x += w;
     });
     bar.appendChild(group);
   }
+
+  // Direct labels are mandatory relief for the sub-3:1 light slots, but only
+  // where the text actually fits with padding: a clipped label is worse than
+  // none, and the table view keeps every value reachable. Fit depends on the
+  // rendered width, so it is re-checked whenever the bar is resized.
+  const fitLabels = () => {
+    for (const label of labels.children) {
+      label.hidden = false;
+      label.hidden = label.firstChild.offsetWidth + 16 > label.clientWidth;
+    }
+  };
+  new ResizeObserver(fitLabels).observe(labels);
 
   const legend = el('div', { class: 'dist-legend' },
     slices.map((slice) => el('div', { class: 'item' },
@@ -170,7 +169,7 @@ export function distribution(slices, { total, valueLabel = (v) => String(v), wid
       el('span', { class: 'count' }, valueLabel(slice.value)))));
 
   return el('div', { class: 'dist' },
-    bar,
+    el('div', { class: 'dist-bar' }, bar, labels),
     legend,
     tableView('Show as a table', ['Class', 'Count', 'Share'],
       slices.map((s) => [

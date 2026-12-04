@@ -47,6 +47,10 @@ class Inputs:
     upload_rate: float = 0.0
 
 
+#: Below this share of its size downloaded, a complete torrent owes nothing.
+NO_SNATCH_SHARE = 0.01
+
+
 def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verdict:
     """Compute a torrent's risk under a tracker policy.
 
@@ -57,6 +61,16 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
     """
     if p is None or not p.tracked:
         return Verdict(risk=RISK_NONE)
+
+    # Trackers only record a snatch once data has been downloaded, so a
+    # torrent that never got a byte owes nothing yet.
+    if t.downloaded <= 0 and t.progress <= 0:
+        return Verdict(risk=RISK_NONE, reason="nothing downloaded yet")
+    # A complete torrent that took next to nothing from the tracker is a
+    # cross-seed of data you already had (a partial match fetches at most a
+    # few small files): the tracker records no snatch, so no hit-and-run.
+    if t.progress >= 1 and t.size > 0 and t.downloaded < NO_SNATCH_SHARE * t.size:
+        return Verdict(risk=RISK_NONE, reason="cross-seeded: almost nothing downloaded here")
 
     inputs = inputs or Inputs()
     now = int(inputs.now or time.time())
@@ -93,14 +107,14 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
             reason=f"obligation open but torrent is {t.state} ({_shortfall(t, p)})",
         )
 
-    # Running out of window with no realistic path to the ratio.
+    # Running out of window with no realistic path to the obligation.
     if p.hnr_window is not None and t.added_on > 0:
         window = float(p.hnr_window)
         remaining = float(t.added_on + p.hnr_window - now)
         if (
             window > 0
             and remaining / window < AT_RISK_FRACTION
-            and not _projected_to_meet(t, p, inputs, int(remaining))
+            and not _on_track(t, p, inputs, int(remaining))
         ):
             return Verdict(
                 risk=RISK_AT_RISK,
@@ -117,6 +131,19 @@ def evaluate(t: Torrent, p: Policy | None, inputs: Inputs | None = None) -> Verd
                 risk=RISK_WATCH, reason=f"{human_duration(remaining_seed)} of seed time to go"
             )
     return Verdict(risk=RISK_WATCH, reason=_shortfall(t, p))
+
+
+def _on_track(t: Torrent, p: Policy, inputs: Inputs, remaining: int) -> bool:
+    """Whether a seeding torrent will close its obligation before the window
+    ends: the ratio from the observed upload rate, the seed time from the
+    clock, which a seeding torrent gains one second per second."""
+    ratio_ok = p.min_ratio is not None and (
+        t.ratio >= p.min_ratio or _projected_to_meet(t, p, inputs, remaining)
+    )
+    time_ok = p.min_seed_time is not None and t.seeding_time + remaining >= p.min_seed_time
+    if p.require_both:
+        return (p.min_ratio is None or ratio_ok) and (p.min_seed_time is None or time_ok)
+    return ratio_ok or time_ok
 
 
 def _projected_to_meet(t: Torrent, p: Policy, inputs: Inputs, remaining: int) -> bool:

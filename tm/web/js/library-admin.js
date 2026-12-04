@@ -347,6 +347,10 @@ function renderTmdb(cfg) {
     cfg.undecryptable
       ? el('p', {}, el('span', { class: 'badge danger' }, 'the stored key cannot be decrypted'), ' — enter it again.')
       : null,
+    cfg.error
+      ? el('p', {}, el('span', { class: 'badge danger' }, cfg.error.replace(/^tmdb: /, '')),
+        ' — lookups wait ten minutes, or until the key is saved again.')
+      : null,
     el('p', {},
       `${b.matched || 0} matched · ${b.ambiguous || 0} to pick · ${b.none || 0} not found · `
       + `${b.pending || 0} not looked up yet`),
