@@ -36,6 +36,7 @@ from tm.store.content import (
     ScanProgress,
 )
 from tm.store.crossseed import CrossSeedQueries, RunSource, SourceTorrent
+from tm.store.disk import DiskQueries
 from tm.store.filter import (
     DEFAULT_LIMIT,
     MAX_LIMIT,
@@ -91,6 +92,7 @@ class Store(
     ImageDomainQueries,
     AccountQueries,
     CrossSeedQueries,
+    DiskQueries,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 
@@ -113,6 +115,7 @@ __all__ = [
     "ContentGroupDetail",
     "CrossSeedQueries",
     "Cursor",
+    "DiskQueries",
     "DuplicateError",
     "Filter",
     "GroupFilter",

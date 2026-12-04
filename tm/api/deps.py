@@ -41,6 +41,8 @@ class Deps:
     risk: Any = None
     library: Any = None
     tmdb: Any = None
+    # The disk scan; see tm.library.disk.
+    disk: Any = None
     # Reads your stats on tracker sites; see tm.sites.worker.
     sites: Any = None
     # Finds held content on other trackers; see tm.crossseed.worker.

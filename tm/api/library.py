@@ -11,7 +11,7 @@ from pydantic import Field
 
 from tm import action as tm_action
 from tm.api.deps import Deps, deps_of, require_csrf, require_session
-from tm.api.errors import NotImplementedYetError
+from tm.api.errors import NotImplementedYetError, ValidationError
 from tm.api.routes import Body, items
 from tm.models import TorrentRef
 from tm.store import NotFoundError, UnsortedFilter, WorkFilter, WriteBack
@@ -332,6 +332,7 @@ async def list_works(request: Request, deps: DepsDep) -> dict[str, Any]:
             subcategories=subcategories,
             query=params.get("q") or "",
             sort=params.get("sort") or "title",
+            unseeded=params.get("unseeded") in ("1", "true"),
             limit=int(limit) if limit.isdigit() else 0,
             cursor=params.get("cursor") or "",
         )
@@ -384,6 +385,26 @@ async def set_image_domain(body: ImageDomainBody, deps: DepsDep) -> dict[str, An
 @write.delete("/image-domains/{domain}")
 async def forget_image_domain(domain: str, deps: DepsDep) -> dict[str, bool]:
     await deps.store.forget_image_domain(domain)
+    return {"ok": True}
+
+
+# ── The disk ─────────────────────────────────────────────────────────────
+
+
+@read.get("/library/disk")
+async def disk_status(deps: DepsDep) -> dict[str, Any]:
+    """The last disk scan, and what it found unseeded."""
+    status = await deps.store.disk_status()
+    status.enabled = deps.disk is not None and deps.disk.enabled
+    return status.model_dump()
+
+
+@write.post("/library/disk/run")
+async def run_disk(deps: DepsDep) -> dict[str, bool]:
+    """Scan the disk now rather than at the next tick."""
+    if deps.disk is None or not deps.disk.enabled:
+        raise ValidationError("no library root is configured; see disk.roots")
+    deps.disk.trigger()
     return {"ok": True}
 
 

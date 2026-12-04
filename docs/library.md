@@ -170,6 +170,52 @@ into 61,595 titles.
 Sharewood appears on every imported row. Where it is present it counts as *with*
 whatever its setting; leaving its subcategories unset keeps it out of *without*.
 
+## The library on disk
+
+The library above knows what the instances hold. The disk scan adds what your media
+library holds that **no live torrent** does any more — a season imported from a tracker
+since closed, a film whose torrent you removed.
+
+```yaml
+disk:
+  roots: [/media/Films=video/movies, /media/Series=video/series, /media/Musique=audios/musics]
+  path_map: [/data=/media]        # qBittorrent's /data is this process's /media
+```
+
+Mount the library **read-only** where tm can see it. Each root is a folder and the
+subcategory its content is filed in. `path_map` translates the save paths qBittorrent
+reports into paths tm can read, when the two see the library under different names.
+
+The scan runs on `disk.interval`, from **Scan now** on the library's home page, or
+`tm library disk scan`. It only calls `stat`: no file is opened.
+
+1. **Live inodes.** Every torrent that is *live* — not paused or errored, and on a tracker
+   that is not retired — has its content walked, and the inode of each file recorded.
+2. **The library.** Each root is walked for media files (`disk.extensions`), grouped into
+   **items** by the subcategory's kind: one folder per film, one per season
+   (`Show/Season 1`), one per album (`Artist/Album`).
+3. **Matching.** A file whose inode is in the live set is seeded: the *arr import and
+   cross-seed both hardlink, so a file still seeded is the same inode as a file of a
+   torrent. A copy, rather than a hardlink, reads as unseeded.
+
+An item with unseeded files gets a release of origin `disk`, filed into its root's
+subcategory like an import (`Show - Season 1`, with the show as the title hint), so it
+joins the work of the same title. It counts as *without* on every tracker that allows
+the subcategory: somewhere it could go. The release is **derived**: it goes when its
+files are seeded again or leave the disk, whoever filed it.
+
+**On disk, not seeded** (`/library/unseeded`) lists those works, largest first; any list
+shows a work's unseeded size under its title.
+
+A root that is missing or empty fails the scan rather than reading as an empty library:
+an unmounted share must not drop every disk release.
+
+### Retired trackers
+
+A tracker that is gone for good is **retired** from its page in Settings, or with
+`tm tracker retire`. Its torrents no longer count as a live copy, and it leaves WITH /
+IGNORED / WITHOUT entirely: holding a torrent on a dead tracker is not having it.
+
 ## A title's page
 
 `/library/work/<id>` opens on its **Description**; each tab has its own URL
@@ -265,6 +311,8 @@ A category is named by its path — `video` or `video/movies` — or by id.
 
 ## Known limits
 
+- The disk scan matches by inode: a file copied rather than hardlinked reads as unseeded,
+  and a torrent whose content sits on a file system tm cannot see counts as missing.
 - Parsing is good on scene names and poor on free-form ones: XXX names in particular
   stay one title per release. A rename or a merge fixes a title for good.
 - Collection numbering stays in a title (`1-Pirates of the Caribbean…`). Stripping a

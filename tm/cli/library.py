@@ -234,6 +234,84 @@ def sync(ctx: typer.Context) -> None:
     run(body)
 
 
+disk_app = typer.Typer(help="The media library on disk.", no_args_is_help=True)
+library_app.add_typer(disk_app, name="disk")
+
+
+@disk_app.command("scan")
+def disk_scan(ctx: typer.Context) -> None:
+    """Walk the library roots now and match their files to the live
+    torrents by inode. `tm serve` does this on `disk.interval`."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        from tm.library.disk import DiskScan
+
+        async with open_store(state.cfg) as store:
+            scanner = DiskScan(store, state.cfg.disk)
+            if not scanner.enabled:
+                typer.echo("no library root configured: set disk.roots", err=True)
+                raise typer.Exit(EXIT_CONFIG)
+            report = await scanner.once()
+        unseeded = [i for i in report.items if i.unseeded_files]
+        typer.echo(
+            f"{len(report.items)} items, {len(unseeded)} unseeded "
+            f"({format_bytes(sum(i.unseeded_size for i in unseeded))}); "
+            f"{report.torrents} live torrents, {report.missing} not found on disk"
+        )
+
+    run(body)
+
+
+@disk_app.command("status")
+def disk_status(ctx: typer.Context) -> None:
+    """The last disk scan, and what it found unseeded."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            status = await store.disk_status()
+        status.enabled = bool(state.cfg.disk.roots)
+        data = status.model_dump()
+        render(state.output, ["FIELD", "VALUE"], [[k, str(v)] for k, v in data.items()], data)
+
+    run(body)
+
+
+@disk_app.command("unseeded")
+def disk_unseeded(ctx: typer.Context) -> None:
+    """Folders of the library with files no live torrent holds."""
+    state = state_of(ctx)
+
+    async def body() -> None:
+        async with open_store(state.cfg) as store:
+            items = await store.unseeded_disk_items()
+        render(
+            state.output,
+            ["PATH", "UNSEEDED", "FILES", "SIZE"],
+            [
+                [
+                    truncate(i.path, 70),
+                    str(i.unseeded_files),
+                    str(i.file_count),
+                    format_bytes(i.unseeded_size),
+                ]
+                for i in items
+            ],
+            [
+                {
+                    "path": i.path,
+                    "unseeded_files": i.unseeded_files,
+                    "files": i.file_count,
+                    "unseeded_size": i.unseeded_size,
+                }
+                for i in items
+            ],
+        )
+
+    run(body)
+
+
 def _filter(query: str, qbit: str, tracker: str, instance: int, limit: int = 100) -> UnsortedFilter:
     return UnsortedFilter(query=query, qbit=qbit, tracker=tracker, instance=instance, limit=limit)
 

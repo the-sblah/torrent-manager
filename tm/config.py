@@ -96,6 +96,37 @@ class Content(_Section):
     max_attempts: int = 6
 
 
+class Disk(_Section):
+    """The media library on disk, matched to the torrents by inode.
+
+    ``roots`` are ``path=subcategory`` pairs: a folder of the library and
+    the subcategory its content is filed in. ``path_map`` translates the
+    save paths qBittorrent reports into paths this process can read, as
+    ``qbit-prefix=local-prefix`` pairs. No roots, no scan.
+    """
+
+    roots: list[str] = Field(default_factory=list)
+    path_map: list[str] = Field(default_factory=list)
+    interval: Duration = timedelta(hours=24)
+    extensions: list[str] = Field(
+        default_factory=lambda: [
+            ".mkv",
+            ".mp4",
+            ".avi",
+            ".m4v",
+            ".ts",
+            ".mov",
+            ".wmv",
+            ".mp3",
+            ".flac",
+            ".m4a",
+            ".ogg",
+            ".opus",
+            ".aac",
+        ]
+    )
+
+
 class Actions(_Section):
     require_delete_confirmation: bool = True
     max_batch: int = 500
@@ -124,6 +155,7 @@ class Config(_Section):
     security: Security = Field(default_factory=Security)
     poll: Poll = Field(default_factory=Poll)
     content: Content = Field(default_factory=Content)
+    disk: Disk = Field(default_factory=Disk)
     actions: Actions = Field(default_factory=Actions)
     log: Log = Field(default_factory=Log)
     metrics: Metrics = Field(default_factory=Metrics)

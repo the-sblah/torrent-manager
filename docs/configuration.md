@@ -72,6 +72,12 @@ content:
   retry_backoff: 1h
   max_attempts: 6
 
+disk:                             # the media library on disk; see library.md
+  roots: []                       # path=subcategory, e.g. /media/Films=video/movies
+  path_map: []                    # qbit-prefix=local-prefix, e.g. /data=/media
+  interval: 24h
+  extensions: [.mkv, .mp4, …]     # media files; everything else is ignored
+
 poll:
   interval: 3s                    # default; overridable per instance
   tracker_refresh: 60s            # how often unattributed torrents get tracker lookups

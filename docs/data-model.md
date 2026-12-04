@@ -352,6 +352,8 @@ Owned data: it exists nowhere else. See [library.md](library.md) for what it mea
 | `releases` | One upload. `work_id` NULL is Unsorted; `placed_by` records who filed it (manual > legacy > qbit). A release's subcategory is its work's, not stored twice. |
 | `release_hashes` | Every infohash known for a release. Held presence is read live by joining these onto `torrents`. |
 | `release_presence` | Presence known from an import, with the page and the date it was seen. |
+| `disk_items` | One folder of the media library as the last disk scan saw it, with its unseeded files and the `disk` release standing for them. |
+| `disk_scan` | The last disk scan: when, how much, and its error. |
 | `release_texts` | Descriptions and NFOs carried over from an import. |
 | `tmdb` | The TMDB key, sealed like an instance password, and the language. |
 | `image_domains` | Sites a presentation may load images from (`allowed`) or never (`blocked`); a site covers its subdomains. |
@@ -422,6 +424,8 @@ migrations/0004_content_identity.sql
 migrations/0005_upload_templates.sql
 migrations/0006_library.sql
 migrations/0007_library_identity.sql
+…
+migrations/0019_library_disk.sql
 ```
 
 A migration, once released, is never edited: a database already at that version would

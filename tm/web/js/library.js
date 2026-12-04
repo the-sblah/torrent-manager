@@ -25,7 +25,12 @@ const SORTS = [
   ['-recent', 'Recently changed'],
   ['-year', 'Newest year'],
   ['year', 'Oldest year'],
+  ['-unseeded', 'Most unseeded'],
 ];
+
+// Works with files on disk that no live torrent holds, across every
+// subcategory: /library/unseeded.
+const UNSEEDED = 'unseeded';
 
 let trackers = [];
 let instances = [];
@@ -64,6 +69,7 @@ export async function load(param, query) {
     tree = cats.items || [];
     if (!param) await renderHome(mine);
     else if (param === 'unsorted') await renderUnsorted(mine, query);
+    else if (param === UNSEEDED) await renderList(mine, UNSEEDED, query);
     else if (param.startsWith('work/')) {
       const [, id, tab = ''] = param.split('/');
       await renderWork(mine, Number(id), tab);
@@ -112,7 +118,10 @@ function counts(c, { label = true } = {}) {
 // ── Home ──────────────────────────────────────────────────────────────────
 
 async function renderHome(mine) {
-  const unsorted = await api.get('library/unsorted', { limit: 1 });
+  const [unsorted, disk] = await Promise.all([
+    api.get('library/unsorted', { limit: 1 }),
+    api.get('library/disk'),
+  ]);
   if (mine !== generation) return;
 
   const blocks = tree.map((top) => el('section', { class: 'card lib-category' },
@@ -132,21 +141,54 @@ async function renderHome(mine) {
           ' on your instances are not filed yet. '),
         link('unsorted', 'File them →', { class: 'button-link' }))
       : null,
+    disk.enabled ? diskCard(disk) : null,
     el('div', { class: 'lib-grid' }, blocks));
   document.title = 'Library · Torrent Manager';
+}
+
+function diskCard(disk) {
+  const scanned = disk.finished_at
+    ? `Last disk scan ${fmt.ago(disk.finished_at)}.`
+    : 'The disk has not been scanned yet.';
+  const run = el('button', { class: 'small' }, disk.running ? 'Scanning…' : 'Scan now');
+  run.disabled = disk.running;
+  run.addEventListener('click', async () => {
+    try {
+      await api.post('library/disk/run');
+      toast('ok', 'Disk scan started', 'Reload in a minute to see what it found.');
+      run.disabled = true;
+      run.textContent = 'Scanning…';
+    } catch (err) {
+      reportError(err, 'Could not start the disk scan');
+    }
+  });
+  return el('div', { class: 'card lib-unsorted' },
+    el('p', {},
+      disk.unseeded_items
+        ? [el('b', {}, fmt.plural(disk.unseeded_items, 'folder')),
+          ` of your library (${fmt.bytes(disk.unseeded_size)}) have files no live torrent holds. `]
+        : 'Every file of your library is held by a live torrent. ',
+      el('span', { class: 'hint' }, scanned),
+      disk.error ? el('span', { class: 'badge danger', title: disk.error }, 'last scan failed') : null),
+    el('div', { class: 'card-actions' },
+      disk.unseeded_items ? link(UNSEEDED, 'See them →', { class: 'button-link' }) : null,
+      run));
 }
 
 // ── A list of works ───────────────────────────────────────────────────────
 
 async function renderList(mine, path, query) {
-  const found = findCategory(path);
+  const unseeded = path === UNSEEDED;
+  const found = unseeded
+    ? { top: { path: UNSEEDED, name: 'On disk, not seeded', children: [] }, sub: null }
+    : findCategory(path);
   if (!found) {
     fill(root(), breadcrumb(), el('p', { class: 'empty' }, `No category "${path}".`));
     return;
   }
   const { top, sub } = found;
   const q = query.get('q') || '';
-  const sort = query.get('sort') || 'title';
+  const sort = query.get('sort') || (unseeded ? '-unseeded' : 'title');
 
   const search = el('input', {
     class: 'search', type: 'search', placeholder: 'Search titles and release names…',
@@ -191,12 +233,14 @@ async function renderList(mine, path, query) {
 
   let cursor = '';
   const page = async () => {
-    const res = await api.get('library/works', { category: path, q, sort, cursor, limit: 100 });
+    const res = await api.get('library/works', unseeded
+      ? { unseeded: 1, q, sort, cursor, limit: 100 }
+      : { category: path, q, sort, cursor, limit: 100 });
     if (mine !== generation) return;
     const rows = (res.items || []).map((w) => workRow(w, !sub));
     if (!cursor && !rows.length) {
       fill(tbody, el('tr', {}, el('td', { colspan: '5', class: 'empty' },
-        q ? 'Nothing matches.' : 'Nothing filed here yet.')));
+        q ? 'Nothing matches.' : unseeded ? 'Every file on disk is seeded.' : 'Nothing filed here yet.')));
     } else {
       tbody.append(...rows);
     }
@@ -223,6 +267,7 @@ function workRow(w, showSub) {
   }
   if (w.kind === 'book' && w.episodes) detail.push(fmt.plural(w.episodes, 'volume'));
   if (!w.held) detail.push('not on your instances');
+  if (w.unseeded_size) detail.push(`${fmt.bytes(w.unseeded_size)} on disk not seeded`);
   return el('tr', {},
     el('td', {},
       link(`work/${w.id}`, w.year ? `${w.title} (${w.year})` : w.title),
@@ -620,10 +665,12 @@ const TEXT_LABELS = { lacale: 'Calewood description', sharewood: 'Sharewood desc
 
 function placement(r) {
   const labels = { manual: 'filed by hand', legacy: 'filed by the import', qbit: 'filed by its qBittorrent category' };
+  if (r.origin === 'disk' && r.placed_by === 'legacy') return 'filed by the disk scan';
   return labels[r.placed_by] || '';
 }
 
 function heldCopies(r) {
+  if (r.origin === 'disk') return el('span', { class: 'badge warn' }, 'on disk, not seeded');
   if (!r.held.length) return el('span', { class: 'hint' }, 'not held');
   return el('div', {},
     r.held.map((c) => el('div', { class: 'hint' },

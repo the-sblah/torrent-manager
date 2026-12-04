@@ -127,6 +127,7 @@ erased.
 ```console
 $ tm tracker list                              # counts, size, upload, risk rollup
 $ tm tracker show example-hd
+$ tm tracker retire example-hd [--undo]       # gone for good: no live copy, out of the library counts
 $ tm tracker policy set example-hd --min-seed-time 72h --min-ratio 1.0 --hnr-window 14d
 $ tm tracker hosts add example-hd announce.example.org
 $ tm tracker unattributed                      # hosts with no tracker, by torrent count
@@ -184,6 +185,7 @@ $ tm cross-seed settings [--auto-proven/--no-auto-proven] [--label none|tag|cate
 $ tm library category list | add | edit | remove | map | unmap
 $ tm library qbit                                   # qBittorrent names in use
 $ tm library sync
+$ tm library disk scan | status | unseeded         # the media library on disk
 $ tm library unsorted [-q …] [--qbit -] [--tracker …] [--instance N]
 $ tm library assign video/movies [ids…] [--qbit video-films] [--no-write-back]
 $ tm library unsort <ids…>

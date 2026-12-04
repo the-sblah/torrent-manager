@@ -413,6 +413,18 @@ class PolicyBody(Body):
     notes: str = ""
 
 
+class RetiredBody(Body):
+    retired: bool
+
+
+@write.put("/trackers/{slug}/retired")
+async def set_retired(slug: str, body: RetiredBody, deps: DepsDep) -> dict[str, Any]:
+    """A retired tracker is gone for good: its torrents are no live copy."""
+    tracker = await deps.store.get_tracker(slug)
+    await deps.store.set_tracker_retired(tracker.id, body.retired)
+    return (await deps.store.get_tracker(slug)).model_dump()
+
+
 @write.put("/trackers/{slug}/policy")
 async def set_policy(slug: str, body: PolicyBody, deps: DepsDep) -> dict[str, Any]:
     tracker = await deps.store.get_tracker(slug)
