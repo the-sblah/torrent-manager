@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import random
 import time
 from typing import Any
@@ -100,8 +101,10 @@ class _Worker:
         self._log = tm_logging.get("poller").bind(instance=instance.id, instance_name=instance.name)
         self.backoff = 0.0
         self.failures = 0
-        self.last_sample = 0.0
-        self.last_tracker = 0.0
+        # Never yet: the monotonic clock counts from boot, so 0 would hold
+        # both back on a machine up for less than their interval.
+        self.last_sample = -math.inf
+        self.last_tracker = -math.inf
         self.stale = False
 
     def update(self, instance: Instance) -> None:

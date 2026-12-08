@@ -9,6 +9,9 @@ which is why most of this file is about the merge.
 from __future__ import annotations
 
 import asyncio
+import math
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -367,7 +370,7 @@ async def test_attribution_is_refreshed_on_the_slow_cadence(
     polling: Poller, store: Store, fake: FakeQbit
 ) -> None:
     worker = await worker_for(polling)
-    await worker.poll()  # first poll also refreshes, since last_tracker is 0
+    await worker.poll()  # first poll also refreshes: it never has yet
     assert fake.calls_to("torrents/trackers")
 
     from tm.models import TorrentRef
@@ -386,6 +389,25 @@ async def test_samples_are_written(polling: Poller, store: Store) -> None:
     samples = await store.samples(TorrentRef(instance=instance_id, hash="aaaa1111"), 0)
     assert len(samples) == 1
     assert samples[0].uploaded == 10
+
+
+async def test_the_first_poll_samples_and_attributes_just_after_boot(
+    polling: Poller, store: Store, fake: FakeQbit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The monotonic clock counts from boot: a fresh CI runner or a host
+    # rebooted a minute ago reads less than either interval.
+    from tm.models import TorrentRef
+
+    # The poller's clock alone: asyncio's own must keep running.
+    fake_time = SimpleNamespace(
+        monotonic=lambda: 42.0, time=time.time, perf_counter=time.perf_counter
+    )
+    monkeypatch.setattr("tm.poller.poller.time", fake_time)
+    worker = await worker_for(polling)
+    await worker.poll()
+    assert fake.calls_to("torrents/trackers")
+    instance_id = (await store.list_instances())[0].id
+    assert await store.samples(TorrentRef(instance=instance_id, hash="aaaa1111"), 0)
 
 
 # ── Reconciliation ───────────────────────────────────────────────────────
@@ -469,7 +491,7 @@ async def test_attribution_reaches_hybrid_torrents_and_survives_a_404(
     del fake.torrents["cccc1111"]
     fake.torrents["dddd1111"] = {"infohash_v1": "dddd1111", "name": "New", "size": 1}
     await store.execute("UPDATE torrents SET trackers_at = 0")
-    worker.last_tracker = 0
+    worker.last_tracker = -math.inf
     await worker.poll()
     announces = await store.torrent_trackers(TorrentRef(instance=instance_id, hash="dddd1111"))
     assert [a.host for a in announces] == ["tracker.example"]
