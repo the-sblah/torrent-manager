@@ -259,16 +259,30 @@ class StoreBase:
         read-then-write transactions from a deadlock into a short wait.
         """
         async with self._write_lock, self._conn() as conn:
-            await conn.execute("BEGIN IMMEDIATE")
             try:
+                await conn.execute("BEGIN IMMEDIATE")
                 yield conn
                 await conn.execute("COMMIT")
             except BaseException:
                 # The COMMIT itself can fail too. Whatever failed, the
                 # connection goes back to the pool out of any transaction:
                 # left in one, it would hold the write lock for good.
-                if conn.in_transaction:
-                    await conn.execute("ROLLBACK")
+                await self._roll_back(conn)
+                raise
+
+    @staticmethod
+    async def _roll_back(conn: aiosqlite.Connection) -> None:
+        """End the transaction a connection is in, or is about to be in.
+
+        A cancelled caller stops waiting for its statement, but the
+        connection's thread still runs it: ``in_transaction`` says no while
+        a BEGIN waits for the lock. The thread takes statements in order, so
+        a ROLLBACK sent whatever it says comes after that BEGIN.
+        """
+        try:
+            await conn.execute("ROLLBACK")
+        except sqlite3.OperationalError as err:
+            if "no transaction is active" not in str(err):
                 raise
 
     # ── Query helpers ────────────────────────────────────────────────────

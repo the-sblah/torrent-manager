@@ -204,6 +204,31 @@ async def test_a_failed_commit_leaves_no_transaction_open(store: Store, monkeypa
         await store.execute("INSERT INTO t VALUES (1)")
 
 
+@pytest.mark.parametrize("cancels", [1, 2])
+async def test_a_transaction_cancelled_while_it_waits_to_begin_is_rolled_back(
+    tmp_path, cancels: int
+) -> None:
+    """A stop cancels the workers, some of them waiting for the lock. The
+    connection's thread goes on waiting, and begins the transaction after
+    its caller is gone: the lock stayed taken until a restart."""
+    async with await Store.open(str(tmp_path / "tm.db"), pool_size=1) as store:
+        await store.execute("CREATE TABLE t (x INTEGER)")
+        other = sqlite3.connect(store.path, isolation_level=None)
+        other.execute("BEGIN IMMEDIATE")
+        waiting = asyncio.create_task(store.execute("INSERT INTO t VALUES (1)"))
+        await asyncio.sleep(0.05)
+        for _ in range(cancels):
+            waiting.cancel()
+            await asyncio.sleep(0.01)
+        other.execute("ROLLBACK")
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        await store.execute("INSERT INTO t VALUES (2)")
+        assert await store.fetch_value("SELECT SUM(x) FROM t") == 2
+        other.execute("BEGIN IMMEDIATE")  # and nobody else is locked out
+        other.close()
+
+
 async def test_a_new_database_reclaims_space_incrementally(store: Store) -> None:
     """Set before WAL, or it never takes: the Go build's databases have it,
     and a database this build creates must too."""
