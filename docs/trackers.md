@@ -87,6 +87,13 @@ Its badge stays visible — an obligation does not pause because monitoring did.
   invisible until you open each torrent's tracker tab. The matched message is shown
   verbatim next to the flag, because the phrasing varies by tracker software and the
   heuristic can be wrong.
+- **Not announced.** A running torrent none of whose trackers has answered for 30 minutes
+  is flagged, counted on the homepage and per tracker: it looks healthy in qBittorrent,
+  but no peer can find it. Many at once on every tracker points at your own network or
+  VPN; on one tracker, at that tracker. Paused and queued torrents never count, nor do
+  unregistered ones. qBittorrent versions that list every torrent's trackers in one
+  request are read every five minutes; on older ones the poller goes through the torrents
+  40 a minute, so a large instance takes longer to show it.
 
 ## Your account on the site
 

@@ -29,6 +29,7 @@ from tm.models import (
 from tm.qbit import BannedError, Client, QbitError, UnauthorisedError, qbit_id
 from tm.qbit import Config as QbitConfig
 from tm.qbit import Pool as ClientPool
+from tm.qbit import Tracker as QbitTracker
 from tm.qbit.view import FIELD_MAP, View
 from tm.qbit.view import Torrent as ViewTorrent
 from tm.sse import EVENT_INSTANCE, Change, Hub
@@ -40,6 +41,10 @@ __all__ = ["Poller"]
 #: Each needs its own request, so this is deliberately far smaller than a
 #: poll's torrent count.
 ATTRIBUTION_BATCH = 40
+
+#: How often every announce status is read, where qBittorrent gives them all
+#: in one request. The answer runs to megabytes on a large instance.
+ANNOUNCE_INTERVAL = 300.0
 
 #: How often the pool reconciles its workers with the database.
 RECONCILE_INTERVAL = 15.0
@@ -70,6 +75,18 @@ def to_model(view_torrent: ViewTorrent) -> Torrent:
         tags=view_torrent.tags,
         save_path=view_torrent.save_path,
     )
+
+
+def to_announces(entries: list[QbitTracker]) -> list[TorrentTracker]:
+    return [
+        TorrentTracker(
+            url=entry.url,
+            host=host_from_announce(entry.url),
+            status=entry.status,
+            message=entry.msg,
+        )
+        for entry in entries
+    ]
 
 
 def changed_fields(raw: dict[str, Any], view_torrent: ViewTorrent) -> dict[str, Any]:
@@ -105,6 +122,10 @@ class _Worker:
         # both back on a machine up for less than their interval.
         self.last_sample = -math.inf
         self.last_tracker = -math.inf
+        self.last_announces = -math.inf
+        # Unset once an instance turns out too old to list trackers in bulk.
+        self.bulk_trackers = True
+        self.hosts: dict[str, int] | None = None
         self.stale = False
 
     def update(self, instance: Instance) -> None:
@@ -169,6 +190,7 @@ class _Worker:
         # A failure may mean the instance restarted and its delta buffer
         # moved on, so the next success must be a full resync.
         self.view.reset()
+        self.bulk_trackers = True
 
         self.backoff = (
             self.poller.cfg.backoff_min.total_seconds() if self.backoff == 0 else self.backoff * 2
@@ -305,9 +327,12 @@ class _Worker:
         """Resolve announce hosts to trackers for torrents not looked up
         recently.
 
-        Each needs its own request, so this runs on the slow cadence and in
-        bounded batches.
+        All at once where qBittorrent can. A torrent added since, or any on
+        an older one, needs its own request, so those run on the slow cadence
+        and in bounded batches.
         """
+        if self.bulk_trackers and time.monotonic() - self.last_announces >= ANNOUNCE_INTERVAL:
+            await self._read_all_announces(client)
         cutoff = int(time.time() - self.poller.cfg.tracker_refresh.total_seconds() * 10)
         hashes = await self.poller.store.stale_attributions(
             self.instance.id, cutoff, ATTRIBUTION_BATCH
@@ -321,19 +346,28 @@ class _Worker:
                 self._log.warning("reading a torrent's trackers", hash=torrent_hash, error=str(err))
                 continue
             await self.poller.store.set_torrent_trackers(
-                TorrentRef(instance=self.instance.id, hash=torrent_hash),
-                [
-                    TorrentTracker(
-                        url=a.url,
-                        host=host_from_announce(a.url),
-                        status=a.status,
-                        message=a.msg,
-                    )
-                    for a in announces
-                ],
+                TorrentRef(instance=self.instance.id, hash=torrent_hash), to_announces(announces)
             )
+        await self.poller.store.refresh_announce_failures(self.instance.id)
         if hashes:
             self._log.debug("refreshed tracker attribution", torrents=len(hashes))
+
+    async def _read_all_announces(self, client: Client) -> None:
+        announces = await client.all_trackers()
+        if announces is None:
+            self.bulk_trackers = False
+            return
+        # A host assigned to another tracker changes what an unchanged
+        # announce list resolves to.
+        hosts = await self.poller.store.host_map()
+        changed = await self.poller.store.set_instance_trackers(
+            self.instance.id,
+            {h: to_announces(entries) for h, entries in announces.items()},
+            force=hosts != self.hosts,
+        )
+        self.hosts = await self.poller.store.host_map()
+        self.last_announces = time.monotonic()
+        self._log.debug("read every announce status", torrents=len(announces), changed=changed)
 
     def _update_gauges(self) -> None:
         """Recompute this instance's metric series from the view, which is

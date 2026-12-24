@@ -86,6 +86,7 @@ The main read. Server-side filtering, sorting and pagination — the browser nev
 | `category` / `tag` | `tag=archive` | Exact match |
 | `risk` | `risk=at_risk,breached` | See [trackers.md](trackers.md) |
 | `unregistered` | `unregistered=true` | Tracker message indicates removal |
+| `not_announced` | `not_announced=true` | Running, but no tracker has answered for 30 minutes |
 | `cross_seed` | `cross_seed=true` | Only hashes present on >1 instance |
 | `content_key` | `content_key=9f2c…` | Only one content group, for the Content view's link back |
 | `ratio_lt` / `ratio_gt` | `ratio_lt=1.0` | |

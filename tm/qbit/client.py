@@ -93,6 +93,24 @@ class Tracker:
     msg: str = ""
 
 
+def _announces(entries: list[dict[str, Any]]) -> list[Tracker]:
+    out = []
+    for entry in entries:
+        url = str(entry.get("url", ""))
+        if url.strip().startswith("**"):
+            continue
+        out.append(
+            Tracker(
+                url=url,
+                status=int(entry.get("status") or 0),
+                tier=int(entry.get("tier") or 0),
+                num_peers=int(entry.get("num_peers") or 0),
+                msg=str(entry.get("msg") or ""),
+            )
+        )
+    return out
+
+
 @dataclass(slots=True)
 class MainData:
     """qBittorrent's incremental sync payload.
@@ -408,20 +426,25 @@ class Client:
         if not isinstance(raw, list):
             raise QbitError("qbit: decoding trackers: expected an array")
 
-        out = []
+        return _announces(raw)
+
+    async def all_trackers(self) -> dict[str, list[Tracker]] | None:
+        """Every torrent's announce list in one request, by v1 infohash.
+
+        None when this qBittorrent does not know ``includeTrackers``: it
+        ignores the parameter and lists the torrents without them.
+        """
+        raw = self._json(
+            await self._do("GET", "torrents/info", {"includeTrackers": "true"}), "torrent list"
+        )
+        if not isinstance(raw, list):
+            raise QbitError("qbit: decoding torrent list: expected an array")
+        out: dict[str, list[Tracker]] = {}
         for entry in raw:
-            url = str(entry.get("url", ""))
-            if url.strip().startswith("**"):
-                continue
-            out.append(
-                Tracker(
-                    url=url,
-                    status=int(entry.get("status") or 0),
-                    tier=int(entry.get("tier") or 0),
-                    num_peers=int(entry.get("num_peers") or 0),
-                    msg=str(entry.get("msg") or ""),
-                )
-            )
+            if "trackers" not in entry:
+                return None
+            torrent_hash = str(entry.get("infohash_v1") or entry.get("hash") or "")
+            out[torrent_hash] = _announces(entry["trackers"] or [])
         return out
 
     async def preferences(self) -> dict[str, Any]:

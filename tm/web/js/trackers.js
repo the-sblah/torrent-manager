@@ -40,7 +40,7 @@ export function render(list) {
         href: router.href('settings', { param: `trackers/${k.slug}` }),
         'data-route': '',
         title: `Edit ${k.name} in Settings`,
-      }, k.name), healthBadge(k)),
+      }, k.name), healthBadge(k), announceBadge(k)),
       el('td', { class: 'num' }, String(k.torrents)),
       el('td', { class: 'num' }, fmt.bytes(k.size_bytes)),
       el('td', { class: 'num' }, fmt.bytes(k.uploaded)),
@@ -180,6 +180,15 @@ function healthBadge(k) {
     style: 'margin-left:var(--sp-2)',
     title: `Prowlarr has not reached it since ${h.since}`,
   }, h.down ? `down since ${h.since}` : 'failing');
+}
+
+function announceBadge(k) {
+  if (!k.not_announced) return null;
+  return el('span', {
+    class: 'badge danger',
+    style: 'margin-left:var(--sp-2)',
+    title: 'Running, but the tracker has not answered for over 30 minutes',
+  }, `${k.not_announced} of ${k.torrents} not announced`);
 }
 
 export function siteRatio(k) {
