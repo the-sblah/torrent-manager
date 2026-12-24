@@ -107,7 +107,7 @@ class Store {
         continue;
       }
       Object.assign(existing, entry);
-      this.clearPending(key);
+      if (this.settles(existing._pending, entry)) this.clearPending(key);
       changedKeys.push(key);
     }
 
@@ -126,13 +126,13 @@ class Store {
   }
 
   /** Mark rows as awaiting confirmation from their instance. The flag
-      never touches real fields: it clears when a delta arrives, or on a
-      timeout that triggers a refetch. */
-  markPending(keys) {
+      never touches real fields: it clears when a delta carries *field*, the
+      one the action changes, or after 15 seconds. */
+  markPending(keys, field) {
     for (const key of keys) {
       const item = this.items.get(key);
       if (!item) continue;
-      item._pending = true;
+      item._pending = field || true;
       clearTimeout(this.pending.get(key));
       this.pending.set(key, setTimeout(() => {
         this.clearPending(key);
@@ -140,6 +140,13 @@ class Store {
       }, 15000));
     }
     this.emit({ type: 'changed', keys: [...keys] });
+  }
+
+  /** Whether a delta shows the outcome of an action. Most say only that the
+      seeding time moved. An action that changes no field shown has nothing
+      better to wait for. */
+  settles(pending, entry) {
+    return pending === true || pending in entry;
   }
 
   clearPending(key) {

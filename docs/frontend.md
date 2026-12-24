@@ -91,8 +91,8 @@ Three inputs mutate it, and nothing else:
 1. A full page fetch (`GET /api/v1/torrents`) on load, filter change, or `resync`.
 2. SSE `torrents` deltas, applied field-by-field onto existing entries.
 3. Optimistic marks from `actions.js`, which set a `pending` flag and never touch real
-   fields — the flag clears when a delta for that torrent arrives, or after a timeout
-   that triggers a refetch.
+   fields — the flag clears when a delta brings the field that the action changes, or
+   after 15 seconds.
 
 Rendering is **row-diffed, not re-rendered**. A delta touching 12 torrents updates the
 text nodes of at most 12 rows; it does not rebuild the table. Each visible row keeps a

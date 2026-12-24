@@ -86,7 +86,7 @@ def changed_fields(raw: dict[str, Any], view_torrent: ViewTorrent) -> dict[str, 
     if "state" in raw:
         out["state_group"] = state_group(view_torrent.state)
     # The identity has to travel with every delta, or a client cannot tell
-    # which row moved.
+    # which row moved. The other half, the instance, is the caller's to add.
     out["hash"] = view_torrent.hash
     return out
 
@@ -296,7 +296,8 @@ class _Worker:
             full = by_hash.get(view_torrent.hash)
             if full is None:
                 continue
-            changes.append(Change(fields=changed_fields(raw, view_torrent), full=full))
+            fields = {"instance": self.instance.id, **changed_fields(raw, view_torrent)}
+            changes.append(Change(fields=fields, full=full))
 
         refs = [TorrentRef(instance=self.instance.id, hash=h) for h in removed]
         self.poller.hub.publish_delta(self.poller.store.revision, changes, refs)

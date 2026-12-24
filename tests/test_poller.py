@@ -9,6 +9,7 @@ which is why most of this file is about the merge.
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
 from types import SimpleNamespace
@@ -495,3 +496,19 @@ async def test_attribution_reaches_hybrid_torrents_and_survives_a_404(
     await worker.poll()
     announces = await store.torrent_trackers(TorrentRef(instance=instance_id, hash="dddd1111"))
     assert [a.host for a in announces] == ["tracker.example"]
+
+
+async def test_a_published_change_says_which_row_moved(polling: Poller, fake: FakeQbit) -> None:
+    """The page looks its rows up by instance and hash. Without the instance
+    it found none, and no live change ever reached the table."""
+    worker = await worker_for(polling)
+    page = polling.hub.stream(Filter())
+    await anext(page)
+    await worker.poll()
+    [row] = json.loads((await anext(page)).split("data: ", 1)[1])["changed"]
+    assert (row["instance"], row["hash"], row["name"]) == (
+        worker.instance.id,
+        "aaaa1111",
+        "Big.Movie",
+    )
+    await page.aclose()
