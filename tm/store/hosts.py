@@ -87,6 +87,7 @@ UNREGISTERED_PHRASES = (
     "unknown torrent",
     "info hash not found",
     "torrent has been deleted",
+    "torrent removed",
     "torrent is not authorized",
     "torrent not authorized for use on this tracker",
 )

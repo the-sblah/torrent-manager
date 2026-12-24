@@ -228,6 +228,8 @@ class Torrent(APIModel):
     # Attributed to one of your trackers, yet also announcing to a host
     # that belongs to none of them.
     public_trackers: bool = False
+    # Running, yet none of its trackers has answered for a while.
+    not_announced: bool = False
     note: str = omit_empty("")
 
     @property
@@ -470,6 +472,7 @@ class Tracker(APIModel):
     uploaded: int = 0
     at_risk: int = 0
     breached: int = 0
+    not_announced: int = 0
     # How many library subcategories it has an answer for.
     allowed_subcategories: int = 0
     ignored_subcategories: int = 0

@@ -120,6 +120,7 @@ function row(label, value) {
 function trackerStatus(status) {
   return ({
     0: 'disabled', 1: 'not contacted', 2: 'working', 3: 'updating', 4: 'not working',
+    5: 'tracker error', 6: 'unreachable',
   })[status] || String(status);
 }
 

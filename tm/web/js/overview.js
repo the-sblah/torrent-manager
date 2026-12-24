@@ -329,6 +329,11 @@ function attentionCard(totals) {
       hint: 'unlikely to meet the obligation in the window left',
     },
     {
+      label: 'Not announced', count: totals.not_announced || 0, status: 'critical', glyph: '✕',
+      filter: { not_announced: true },
+      hint: 'running, but no tracker has answered for over 30 minutes: nobody can find them',
+    },
+    {
       label: 'Unregistered', count: totals.unregistered || 0, status: 'serious', glyph: '!',
       filter: { unregistered: true },
       hint: 'the tracker says these are gone — safe to clean up',
@@ -349,7 +354,7 @@ function attentionCard(totals) {
   return el('div', { class: 'card viz' },
     el('h2', {}, 'Needs attention'),
     urgent.length === 0
-      ? el('p', { class: 'hint' }, 'Nothing overdue, nothing unregistered, every instance reachable.')
+      ? el('p', { class: 'hint' }, 'Nothing overdue, everything announced, nothing unregistered, every instance reachable.')
       : el('div', { class: 'tiles' },
         urgent.map((f) => el('div', { class: 'tile' },
           el('div', { class: 'tile-label' },

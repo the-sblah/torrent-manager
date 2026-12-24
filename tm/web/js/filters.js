@@ -10,7 +10,7 @@ import { $, on } from './dom.js';
 import { store } from './store.js';
 
 const FIELDS = ['q', 'instance', 'tracker', 'group', 'risk', 'sort', 'open', 'content_key'];
-const FLAGS = ['unregistered', 'cross_seed', 'stale', 'public_trackers', 'single_tracker'];
+const FLAGS = ['unregistered', 'cross_seed', 'stale', 'public_trackers', 'not_announced', 'single_tracker'];
 
 /** Read the filter out of a query string. */
 export function fromQuery(query) {

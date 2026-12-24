@@ -160,6 +160,12 @@ export class TorrentTable {
         title: 'also announces to trackers that are none of yours',
       });
     }
+    if (t.not_announced) {
+      badges.push({
+        cls: 'badge danger', text: 'not announced',
+        title: t.tracker && t.tracker.message ? t.tracker.message : 'none of its trackers has answered for over 30 minutes',
+      });
+    }
     paintBadges(c.risk, badges);
 
     const marks = [];

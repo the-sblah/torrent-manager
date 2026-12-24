@@ -126,6 +126,8 @@ CREATE TABLE torrents (
   -- When the announce list was last fetched. The poller works through the
   -- oldest of these on its slow cadence, since each needs its own request.
   trackers_at   INTEGER NOT NULL DEFAULT 0,
+  -- When it was first read with no announce working, 0 while one is.
+  announce_failing_since INTEGER NOT NULL DEFAULT 0,
   first_seen_at INTEGER NOT NULL,
   updated_at    INTEGER NOT NULL,
   PRIMARY KEY (instance_id, infohash)

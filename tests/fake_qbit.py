@@ -38,6 +38,9 @@ class FakeQbit:
 
     #: hash → announce URLs, in place of the single default tracker.
     announces: dict[str, list[str]] = field(default_factory=dict)
+    #: Announces per torrent as (url, status, msg), listed in bulk. None
+    #: plays an older qBittorrent, which ignores includeTrackers.
+    statuses: dict[str, list[tuple[str, int, str]]] | None = None
 
     requests: list[httpx.Request] = field(default_factory=list)
     logins: int = 0
@@ -115,14 +118,19 @@ class FakeQbit:
         if path == "torrents/info":
             wanted = request.url.params.get("hashes")
             chosen = set(wanted.split("|")) if wanted else set(self.torrents)
-            return httpx.Response(
-                200,
-                json=[
-                    {"hash": h, "auto_tmm": bool(t.get("auto_tmm"))}
-                    for h, t in self.torrents.items()
-                    if h in chosen
-                ],
-            )
+            entries = [
+                {"hash": h, "auto_tmm": bool(t.get("auto_tmm"))}
+                for h, t in self.torrents.items()
+                if h in chosen
+            ]
+            if self.statuses is not None and request.url.params.get("includeTrackers") == "true":
+                for entry in entries:
+                    entry["infohash_v1"] = self.torrents[entry["hash"]].get("infohash_v1", "")
+                    entry["trackers"] = [
+                        {"url": url, "status": status, "tier": 0, "num_peers": 0, "msg": msg}
+                        for url, status, msg in self.statuses.get(entry["hash"], [])
+                    ]
+            return httpx.Response(200, json=entries)
         if path == "torrents/categories":
             hidden, self.hide_once = self.hide_once, set()
             return httpx.Response(

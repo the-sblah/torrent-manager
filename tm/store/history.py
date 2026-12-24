@@ -7,6 +7,7 @@ from typing import Any
 
 from tm.models import Sample, Torrent, TorrentRef
 from tm.store.base import StoreBase, StoreError, now
+from tm.store.filter import NOT_ANNOUNCED
 
 __all__ = ["SAMPLE_BUCKET", "HistoryQueries", "RollupPoint", "Stats"]
 
@@ -54,6 +55,7 @@ class Stats:
     unregistered: int = 0
     stale: int = 0
     public_trackers: int = 0
+    not_announced: int = 0
     cross_seeded: int = 0
     instances: int = 0
     instances_up: int = 0
@@ -73,6 +75,7 @@ class Stats:
             "unregistered": self.unregistered,
             "stale": self.stale,
             "public_trackers": self.public_trackers,
+            "not_announced": self.not_announced,
             "cross_seeded": self.cross_seeded,
             "instances": self.instances,
             "instances_up": self.instances_up,
@@ -234,13 +237,14 @@ class HistoryQueries(StoreBase):
         out = Stats(revision=self.revision)
 
         row = await self.fetch_one(
-            """SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(uploaded),0),
+            f"""SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(uploaded),0),
                       COALESCE(SUM(downloaded),0), COALESCE(SUM(up_speed),0),
                       COALESCE(SUM(dl_speed),0),
                       COALESCE(SUM(CASE WHEN unregistered THEN 1 ELSE 0 END),0),
                       COALESCE(SUM(CASE WHEN stale THEN 1 ELSE 0 END),0),
-                      COALESCE(SUM(CASE WHEN public_trackers THEN 1 ELSE 0 END),0)
-               FROM torrents"""
+                      COALESCE(SUM(CASE WHEN public_trackers THEN 1 ELSE 0 END),0),
+                      COALESCE(SUM({NOT_ANNOUNCED}),0)
+               FROM torrents t"""
         )
         if row is not None:
             (
@@ -253,6 +257,7 @@ class HistoryQueries(StoreBase):
                 out.unregistered,
                 out.stale,
                 out.public_trackers,
+                out.not_announced,
             ) = row
         out.size_bytes = await self.disk_bytes()
 
