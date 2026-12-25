@@ -168,7 +168,7 @@ def serve(
             version=__version__,
             commit=build_revision(),
             started=datetime.now(),
-            actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll),
+            actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll, pollers.hurry),
             indexer=indexer,
             content=scanner,
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),

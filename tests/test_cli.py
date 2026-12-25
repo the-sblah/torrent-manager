@@ -339,18 +339,20 @@ def test_doctor_warns_about_pending_migrations(workspace) -> None:
 def test_what_serve_connects(workspace, monkeypatch) -> None:
     """Each part has its own tests."""
     asked: list[int | str] = []
+    monkeypatch.setattr(Poller, "hurry", lambda poller, instance_id: asked.append(instance_id))
     monkeypatch.setattr(Poller, "reload", lambda poller: asked.append("reload"))
 
     async def serve(server: AnnouncingServer, sockets: object = None) -> None:
         deps = server.config.app.state.deps
         try:
+            deps.actions._hurry(7)
             deps.pollers.reload()
         finally:
             await deps.aclose()
 
     monkeypatch.setattr(AnnouncingServer, "serve", serve)
     assert tm(workspace, "serve").exit_code == 0
-    assert asked == ["reload"]
+    assert asked == [7, "reload"]
 
 
 # ── Output helpers ───────────────────────────────────────────────────────

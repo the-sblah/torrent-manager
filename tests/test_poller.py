@@ -12,7 +12,9 @@ import asyncio
 import json
 import math
 import time
+from datetime import timedelta
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -551,3 +553,123 @@ async def test_a_published_change_says_which_row_moved(polling: Poller, fake: Fa
         "Big.Movie",
     )
     await page.aclose()
+
+
+# ── How often ────────────────────────────────────────────────────────────
+
+
+async def polls(poller: Poller, seconds: float) -> int:
+    """How many polls the running worker makes in this much real time."""
+    worker = next(iter(poller._workers.values()))[0]
+    count = 0
+    real = worker.poll
+
+    async def counted() -> None:
+        nonlocal count
+        count += 1
+        await real()
+
+    worker.poll = counted  # type: ignore[method-assign]
+    await asyncio.sleep(seconds)
+    worker.poll = real  # type: ignore[method-assign]
+    return count
+
+
+@pytest.fixture
+async def running(polling: Poller, store: Store):
+    """A worker in its loop, asleep for an hour after a first poll."""
+    [instance] = await store.list_instances()
+    await store.update_instance(instance.model_copy(update={"poll_interval": 3600}))
+    stream = polling.hub.stream(Filter())
+    await anext(stream)
+    task = asyncio.create_task(polling.run())
+    async with asyncio.timeout(5):
+        async for frame in stream:
+            if frame.startswith("event: torrents"):
+                break
+    await stream.aclose()
+    yield polling
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_a_long_interval_is_kept(running: Poller) -> None:
+    assert await polls(running, 0.2) == 0
+
+
+async def test_an_action_has_its_instance_polled_at_once_and_then_often(
+    running: Poller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """qBittorrent may not show the change on the first poll."""
+    monkeypatch.setattr("tm.poller.poller.HURRY_INTERVAL", 0.02)
+    monkeypatch.setattr("tm.poller.poller.HURRY_FOR", 0.1)
+    running.hurry(1)
+    assert 2 <= await polls(running, 0.3) <= 7
+    assert await polls(running, 0.2) == 0
+    running.hurry(99)  # an instance nobody polls
+
+
+async def test_many_actions_do_not_make_as_many_polls(
+    running: Poller, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tm.poller.poller.HURRY_INTERVAL", 0.1)
+    counted = asyncio.create_task(polls(running, 0.35))
+    for _ in range(50):
+        await asyncio.sleep(0.005)
+        running.hurry(1)
+    assert 2 <= await counted <= 5
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"poll_interval": 7200},
+        {"base_url": "http://qb.test:8080/qb"},
+        {"username": "other"},
+        {"password": "other"},
+        {"tls_skip_verify": True},
+    ],
+    ids=lambda change: next(iter(change)),
+)
+async def test_new_settings_do_not_wait_for_the_next_poll(
+    running: Poller, change: dict[str, Any]
+) -> None:
+    worker = next(iter(running._workers.values()))[0]
+    worker.update(worker.instance.model_copy(update=change))
+    assert await polls(running, 0.2) == 1
+    worker.update(worker.instance.model_copy(update={"last_error": "read again"}))
+    assert await polls(running, 0.2) == 0
+
+
+@pytest.mark.parametrize("cause", ["action", "correction"])
+async def test_what_ends_the_wait_after_a_failure(
+    running: Poller, fake: FakeQbit, monkeypatch: pytest.MonkeyPatch, cause: str
+) -> None:
+    """It grows for an instance that keeps failing, not for one that somebody
+    has just seen to."""
+    for limit in ("backoff_min", "backoff_max"):
+        monkeypatch.setattr(running.cfg, limit, timedelta(hours=1))
+    worker = next(iter(running._workers.values()))[0]
+    fake.login_mode, fake.expire_next = "fail", 1
+    worker.update(worker.instance.model_copy(update={"poll_interval": 7200}))
+    assert await polls(running, 0.2) == 1
+    assert worker.failures == 1
+
+    fake.login_mode = "ok"
+    if cause == "action":
+        running.hurry(worker.instance.id)
+    else:
+        worker.update(worker.instance.model_copy(update={"password": "right"}))
+    assert await polls(running, 0.2) == 1
+    assert worker.failures == 0
+
+
+async def test_hurrying_never_slows_an_instance_down(
+    running: Poller, store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("tm.poller.poller.HURRY_INTERVAL", 60)
+    worker = next(iter(running._workers.values()))[0]
+    worker.instance = worker.instance.model_copy(update={"poll_interval": 1})
+    running.hurry(worker.instance.id)
+    assert await polls(running, 1.3) == 2

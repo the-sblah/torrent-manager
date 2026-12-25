@@ -85,7 +85,7 @@ health:                           # probing tracker sites and announce hosts; se
   retain: 90d
 
 poll:
-  interval: 3s                    # default; overridable per instance
+  interval: 3s                    # default; overridable per instance, see § Poll interval
   tracker_refresh: 60s            # how often unattributed torrents get tracker lookups
   timeout: 20s                    # per HTTP request to an instance
   backoff_min: 1s
@@ -139,7 +139,7 @@ entry point. See [data-model.md](data-model.md) for the exact columns.
 | Base URL | Scheme + host + port + any subpath, e.g. `https://box.example/qb`. |
 | Username / password | Password encrypted at rest. |
 | Enabled | Disabled instances keep their rows but are not polled. |
-| Poll interval | Per-instance override; raise it for slow or remote boxes. |
+| Poll interval | Seconds; empty follows `poll.interval`. Applies at once. See [Poll interval](#poll-interval). |
 | Allowed save paths | Prefixes that `set_location`/move may target. Empty = any path. |
 | Skip TLS verify | For self-signed certs. Logged as a warning on every startup. |
 
@@ -155,6 +155,17 @@ saving a broken entry that only fails later in a log line nobody reads.
 tracker can also be created manually, for a private tracker Prowlarr does not index.
 Announce hosts are learned automatically from observed torrents and offered as
 suggestions. See [trackers.md](trackers.md).
+
+### Poll interval
+
+`poll.interval` (`TM_POLL_INTERVAL`) is the default, read at startup. Each instance can
+have its own, in its settings or with `tm instance edit <name> --poll-interval 30`; that
+applies without a restart, at once from the settings and within 15 s from the CLI.
+
+It sets how old what you see may be: speeds, progress, and changes made outside tm. The
+result of an action shows within seconds anyway, because it has the instance polled at
+once. A longer interval spares the CPU, the instance and the disk. Keep it at five
+minutes or less, or the history charts miss points.
 
 ## Secrets
 

@@ -138,6 +138,8 @@ async function editInstance(existing) {
           el('label', {}, 'Username', user),
           el('label', {}, 'Password', pass)),
         el('label', {}, 'Poll interval (seconds)', poll),
+        el('p', { class: 'hint' },
+          'How old speeds and progress may be. What you do here shows within seconds anyway.'),
         el('label', {}, 'Allowed save-path prefixes', paths),
         el('p', { class: 'hint' },
           'Moves and adds are refused outside these prefixes. Leave blank to allow any path.'),

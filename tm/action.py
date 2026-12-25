@@ -13,6 +13,7 @@ import json
 import posixpath
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -317,21 +318,24 @@ class Dispatcher:
         hub: Hub,
         cfg: ActionsConfig,
         poll: PollConfig,
+        hurry: Callable[[int], None] = lambda instance_id: None,
     ) -> None:
         self.store = store
         self.clients = clients
         self.hub = hub
         self.cfg = cfg
         self.poll = poll
+        # Has an instance polled soon, so what was asked of it shows.
+        self._hurry = hurry
         self._log = tm_logging.get("action")
 
     async def do(self, request: Request) -> Result:
         """Run one action end to end.
 
         It deliberately does not write torrent state into the store on
-        success: the row flips when the next poll confirms it. That costs up
-        to one poll interval of latency, which the UI hides with a pending
-        marker, and removes an entire class of divergence bug.
+        success: the row flips when a poll confirms it. One is made at once
+        rather than an interval later; the UI hides what latency is left with
+        a pending marker, and an entire class of divergence bug is gone.
         """
         started = time.perf_counter()
         try:
@@ -359,6 +363,7 @@ class Dispatcher:
 
         if request.action == CROSS_SEED:
             result = await self._cross_seed(request, by_instance)
+            self._hurry(request.params.to_instance)
             await self._finish(request, result, started, None)
             return result
 
@@ -388,6 +393,9 @@ class Dispatcher:
         result = Result()
         for outcome in outcomes:
             (result.failed if outcome.error else result.ok).append(outcome)
+
+        for ok in result.ok:
+            self._hurry(ok.instance)
 
         # The mirror will catch up on the next poll, but a delete is worth
         # reflecting immediately: the row is gone, and leaving it visible
@@ -773,6 +781,8 @@ class Dispatcher:
             result.added.append({"hash": infohash, "name": shown})
             added_refs.append(ref)
 
+        if result.added:
+            self._hurry(instance.id)
         duration = time.perf_counter() - started
         metrics.actions.labels(action="add", outcome=result.outcome).inc()
         metrics.action_duration.labels(action="add").observe(duration)

@@ -541,3 +541,19 @@ async def test_remove_public_trackers_skips_what_has_nothing_to_remove(
 
     assert not fake.calls_to("torrents/removeTrackers")
     assert result.ok[0].skipped == 1
+
+
+# ── Showing it soon ──────────────────────────────────────────────────────
+
+
+async def test_what_succeeded_is_polled_soon(store: Store, seeded, fake: FakeQbit) -> None:
+    hurried: list[int] = []
+    cfg = Config()
+    pool = Pool(transport=fake.transport())
+    dispatcher = Dispatcher(store, pool, Hub(), cfg.actions, cfg.poll, hurried.append)
+    await dispatcher.do(Request(action="stop", targets=refs(seeded, "aaaa1111")))
+    assert hurried == [seeded["a"].id]
+    with pytest.raises(ValidationFailed):
+        await dispatcher.do(Request(action="stop", targets=refs(seeded, "0000")))
+    assert len(hurried) == 1
+    await pool.aclose()

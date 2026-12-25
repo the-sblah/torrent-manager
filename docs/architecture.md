@@ -28,12 +28,13 @@ Data flows in exactly two directions:
   never blocked by the HTTP layer.
 - **Outbound (cold path).** Browser → api handler → action dispatcher → qbit client →
   instance. Synchronous from the user's point of view; the resulting state change is
-  observed on the *next* poll, not assumed.
+  observed by polling, not assumed. After an action the instance is polled at once, then
+  at least every 2 s for 10 s, whatever its interval.
 
 The important consequence: **handlers never write torrent state into the store.** A
 successful pause returns "accepted", and the row flips to paused when the instance says
-so. This removes an entire class of divergence bug at the cost of up to one poll
-interval of latency, which the UI hides with an optimistic pending marker.
+so. This removes an entire class of divergence bug at the cost of a moment's latency,
+which the UI hides with an optimistic pending marker.
 
 ## Package layout
 
@@ -98,7 +99,8 @@ One asyncio task per instance, all supervised by the poller pool. Each iteration
 Failure handling is per instance:
 
 - Transport or auth failure → exponential backoff, 1s → 60s, with jitter. `rid` is reset
-  to 0 so the next success is a full resync.
+  to 0 so the next success is a full resync. An action on the instance or new settings end
+  the wait.
 - The instance's row is marked `unreachable` with the error and a timestamp. The UI
   renders its torrents dimmed and stale-labelled rather than hiding them, because
   "I can't see it" and "it's gone" must look different.

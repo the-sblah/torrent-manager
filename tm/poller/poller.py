@@ -11,6 +11,7 @@ import contextlib
 import math
 import random
 import time
+from operator import attrgetter
 from typing import Any
 
 from tm import logging as tm_logging
@@ -43,6 +44,15 @@ ATTRIBUTION_BATCH = 40
 
 #: How often the pool reconciles its workers with the database.
 RECONCILE_INTERVAL = 15.0
+
+#: After an action, how long an instance is polled faster than its interval,
+#: and how fast. qBittorrent answers from a view it refreshes every 1.5 s, so
+#: the poll made at once often predates the change.
+HURRY_FOR = 10.0
+HURRY_INTERVAL = 2.0
+
+#: The settings of an instance that change how it is polled, or how often.
+_SETTINGS = attrgetter("base_url", "username", "password", "tls_skip_verify", "poll_interval")
 
 
 def to_model(view_torrent: ViewTorrent) -> Torrent:
@@ -103,9 +113,25 @@ class _Worker:
         self.last_tracker = -math.inf
         self.sampled_bucket = -1
         self.stale = False
+        self._hurry_until = -math.inf
+        self._wake = asyncio.Event()
 
     def update(self, instance: Instance) -> None:
+        if _SETTINGS(instance) != _SETTINGS(self.instance):
+            self._wake.set()
         self.instance = instance
+
+    def hurry(self) -> None:
+        # In a hurry already, the next poll is close enough: a script that
+        # acts on torrents one by one does not get a poll for each.
+        if time.monotonic() >= self._hurry_until:
+            self._wake.set()
+        self._hurry_until = time.monotonic() + HURRY_FOR
+
+    def _interval(self) -> float:
+        interval = float(self.instance.poll_every(int(self.poller.cfg.interval.total_seconds())))
+        hurried = time.monotonic() < self._hurry_until
+        return min(interval, HURRY_INTERVAL) if hurried else interval
 
     async def run(self) -> None:
         self._log.info("polling started")
@@ -126,10 +152,10 @@ class _Worker:
                         time.perf_counter() - started
                     )
                     await self._handle_success()
-                    wait = float(
-                        self.instance.poll_every(int(self.poller.cfg.interval.total_seconds()))
-                    )
-                await asyncio.sleep(wait)
+                    wait = self._interval()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), wait)
+                self._wake.clear()
         except asyncio.CancelledError:
             self._log.info("polling stopped")
             raise
@@ -380,6 +406,12 @@ class Poller:
         correction takes effect immediately instead of up to 15s later.
         """
         self._reload.set()
+
+    def hurry(self, instance_id: int) -> None:
+        """Poll one instance now, and often for a few seconds: something was
+        just asked of it, and its result should not wait a whole interval."""
+        if instance_id in self._workers:
+            self._workers[instance_id][0].hurry()
 
     async def run(self) -> None:
         try:
