@@ -179,7 +179,8 @@ class _Worker:
         metrics.instance_up.labels(instance=name).set(1)
         metrics.instance_last_success.labels(instance=name).set(time.time())
 
-        if self.failures:
+        recovered = self.failures > 0
+        if recovered:
             self._log.info("instance recovered", failures=self.failures)
         self.failures, self.backoff = 0, 0.0
 
@@ -196,10 +197,12 @@ class _Worker:
                 metrics.instance_api_version.labels(
                     instance=name, api=api_version, app=app_version
                 ).set(1)
-        with contextlib.suppress(Exception):
-            await self.poller.store.set_instance_status(
-                self.instance.id, INSTANCE_OK, "", api_version, app_version
-            )
+        # Not at every poll: it would take the write lock to change nothing.
+        if recovered or self.instance.state != INSTANCE_OK:
+            with contextlib.suppress(Exception):
+                await self.poller.store.set_instance_status(
+                    self.instance.id, INSTANCE_OK, "", api_version, app_version
+                )
 
     async def _client(self) -> Client:
         return await self.poller.clients.get(

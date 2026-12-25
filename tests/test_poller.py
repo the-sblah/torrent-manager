@@ -572,6 +572,31 @@ async def test_a_published_change_says_which_row_moved(polling: Poller, fake: Fa
     await page.aclose()
 
 
+async def test_the_status_is_written_only_when_it_changes(
+    polling: Poller, fake: FakeQbit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    worker = await worker_for(polling)
+    written: list[str] = []
+    write = polling.store.set_instance_status
+
+    async def noted(instance_id: int, state: str, *rest: str) -> None:
+        written.append(state)
+        await write(instance_id, state, *rest)
+
+    monkeypatch.setattr(polling.store, "set_instance_status", noted)
+    await worker._handle_success()
+    worker.update(await polling.store.get_instance(worker.instance.id))
+    for _ in range(3):
+        await worker._handle_success()
+    assert written == ["ok"]
+
+    # Back up before the worker was told that the instance had been down.
+    await worker._handle_failure(RuntimeError("down"))
+    await worker._handle_success()
+    assert written == ["ok", "unreachable", "ok"]
+    assert (await polling.store.get_instance(worker.instance.id)).state == "ok"
+
+
 async def test_nothing_is_read_back_for_nobody(
     polling: Poller, fake: FakeQbit, monkeypatch: pytest.MonkeyPatch
 ) -> None:
