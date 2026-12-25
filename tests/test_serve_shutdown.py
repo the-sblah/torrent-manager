@@ -3,12 +3,13 @@
 uvicorn waits for open connections before it runs the application's own
 shutdown, and an event stream never ends by itself — so every open tab used
 to hold a stopping server for the whole grace period, after which uvicorn
-cancelled it. These run the real process, because that ordering belongs to
-uvicorn and only shows in a real shutdown.
+cancelled it. The first two run the real process, because that ordering
+belongs to uvicorn and only shows in a real shutdown.
 """
 
 from __future__ import annotations
 
+import asyncio
 import os
 import signal
 import socket
@@ -20,6 +21,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+import uvicorn
+
+from tm.cli.serve import AnnouncingServer
+from tm.sse import Hub
 
 PASSWORD = "shutdown-check-123"
 GRACE = 20
@@ -111,3 +116,21 @@ def test_stopping_with_no_browser_connected_is_unchanged(
     process.wait(timeout=GRACE + 10)
     assert time.monotonic() - started < GRACE / 4
     assert process.returncode == 0
+
+
+async def test_a_signal_ends_the_wait_at_once(monkeypatch) -> None:
+    """Rather than being looked for ten times a second."""
+    ticks: list[int] = []
+
+    async def on_tick(server: AnnouncingServer, counter: int) -> bool:
+        ticks.append(counter)
+        return server.should_exit
+
+    monkeypatch.setattr(AnnouncingServer, "on_tick", on_tick)
+    server = AnnouncingServer(Hub(), uvicorn.Config("unused"))
+    waiting = asyncio.create_task(server.main_loop())
+    await asyncio.sleep(0.3)
+    assert ticks == [0]
+
+    server.handle_exit(signal.SIGTERM, None)
+    await asyncio.wait_for(waiting, 0.5)

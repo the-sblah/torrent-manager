@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import datetime
+from types import FrameType
 from typing import Annotated, Any
 
 import typer
@@ -107,11 +109,25 @@ class AnnouncingServer(uvicorn.Server):
     shutdown. An event stream never finishes by itself, so every open tab
     used to hold the process for the whole grace period. Announcing first
     lets each stream end on its own, and the process exit promptly.
+
+    It also waits for a signal instead of looking for one ten times a second.
     """
 
     def __init__(self, hub: Hub, config: uvicorn.Config) -> None:
         super().__init__(config)
         self._hub = hub
+        self._stopping = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
+
+    async def main_loop(self) -> None:
+        # Once a second all the same: a tick 0 also renews the Date header.
+        while not await self.on_tick(0):
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stopping.wait(), 1)
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        super().handle_exit(sig, frame)
+        self._loop.call_soon_threadsafe(self._stopping.set)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         self._hub.shutdown()
