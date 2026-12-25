@@ -14,6 +14,8 @@ from typer.testing import CliRunner
 
 from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, _register_subcommands, app
 from tm.cli.output import format_bytes, format_duration, render, short_hash, truncate
+from tm.cli.serve import AnnouncingServer
+from tm.poller import Poller
 
 _register_subcommands()
 runner = CliRunner()
@@ -329,6 +331,26 @@ def test_doctor_warns_about_a_missing_account(workspace) -> None:
 
 def test_doctor_warns_about_pending_migrations(workspace) -> None:
     assert "pending" in tm(workspace, "doctor").stdout
+
+
+# ── serve ────────────────────────────────────────────────────────────────
+
+
+def test_what_serve_connects(workspace, monkeypatch) -> None:
+    """Each part has its own tests."""
+    asked: list[int | str] = []
+    monkeypatch.setattr(Poller, "reload", lambda poller: asked.append("reload"))
+
+    async def serve(server: AnnouncingServer, sockets: object = None) -> None:
+        deps = server.config.app.state.deps
+        try:
+            deps.pollers.reload()
+        finally:
+            await deps.aclose()
+
+    monkeypatch.setattr(AnnouncingServer, "serve", serve)
+    assert tm(workspace, "serve").exit_code == 0
+    assert asked == ["reload"]
 
 
 # ── Output helpers ───────────────────────────────────────────────────────
