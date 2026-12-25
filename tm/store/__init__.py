@@ -36,6 +36,7 @@ from tm.store.content import (
     ScanProgress,
 )
 from tm.store.crossseed import CrossSeedQueries, RunSource, SourceTorrent
+from tm.store.deferred import DeferredWrites
 from tm.store.disk import DiskQueries
 from tm.store.filter import (
     DEFAULT_LIMIT,
@@ -95,6 +96,7 @@ class Store(
     CrossSeedQueries,
     DiskQueries,
     HealthQueries,
+    DeferredWrites,
 ):
     """The database handle. See :class:`~tm.store.base.StoreBase`."""
 

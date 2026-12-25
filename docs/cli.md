@@ -9,6 +9,10 @@ not to a running server over HTTP. That means they work whether or not `serve` i
 and it means two writers can hit the same SQLite file; WAL mode and the busy timeout make
 that safe, and pollers tolerate a torrent changing underneath them by design.
 
+While `serve` runs, the speeds, bytes, ratio and progress a command reads may be five
+minutes old, the ETA and seeding time an hour. See
+[architecture.md](architecture.md#what-waits-before-it-is-written).
+
 ## Global flags
 
 | Flag | Env | Default | Notes |
@@ -72,7 +76,7 @@ is never accepted as an argument — argv is visible in `ps` and lands in shell 
 ```console
 $ tm instance list
 $ tm instance add    --name seedbox-nl --url https://box.example:8080 --username admin
-$ tm instance edit   seedbox-nl --poll-interval 10s --enabled=false
+$ tm instance edit   seedbox-nl --poll-interval 10 --disable
 $ tm instance test   seedbox-nl
 $ tm instance remove seedbox-nl [--purge]
 $ tm instance ssh key                               # tm's public key, for authorized_keys

@@ -579,7 +579,7 @@ class ContentQueries(StoreBase):
             + " ORDER BY i.name, t.name",
             args,
         )
-        torrents = [scan_torrent(row) for row in rows]
+        torrents = [self._with_live(scan_torrent(row)) for row in rows]
         await self._attach_cross_seed(torrents)
 
         digests = await self._piece_digests([t.hash for t in torrents])

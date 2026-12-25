@@ -20,16 +20,13 @@ import stat
 import warnings
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any
-
-# asyncssh still names DSA keys, which recent cryptography warns about on
-# import — on every `tm` command. tm makes and accepts no DSA key.
-with warnings.catch_warnings():
-    warnings.filterwarnings("ignore", message=".*DSA is deprecated.*")
-    import asyncssh
+from typing import TYPE_CHECKING, Any
 
 from tm.crossseed.paths import PathMap
 from tm.models import InstanceSSH
+
+if TYPE_CHECKING:
+    import asyncssh
 
 __all__ = ["SSHError", "Storage", "check", "public_key"]
 
@@ -43,8 +40,20 @@ class SSHError(Exception):
     """The storage cannot be reached, or refused what was asked."""
 
 
+def _load_asyncssh() -> Any:
+    """asyncssh, loaded the first time a host is used: few instances have
+    one, and every `tm` process would pay for it in memory and start-up."""
+    # It still names DSA keys, which recent cryptography warns about on
+    # import. tm makes and accepts no DSA key.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*DSA is deprecated.*")
+        import asyncssh
+    return asyncssh
+
+
 async def _key(store: Any) -> asyncssh.SSHKey:
     """tm's key, made the first time it is needed."""
+    asyncssh = _load_asyncssh()
     kept = await store.ssh_key()
     if kept is not None:
         return asyncssh.import_private_key(kept[0])
@@ -94,6 +103,7 @@ class Storage:
             raise SSHError("SSH is not set up for this instance")
         if not self.ssh.host_key and not self.record:
             raise SSHError("test the SSH connection first, to record the host's key")
+        asyncssh = _load_asyncssh()
         self.paths = PathMap.parse(self.ssh.mappings)
         pattern = self.ssh.host if self.ssh.port == 22 else f"[{self.ssh.host}]:{self.ssh.port}"
         known = (
@@ -153,6 +163,7 @@ class Storage:
             raise SSHError(str(err)) from err
 
     async def _call(self, what: str, coro: Any) -> Any:
+        asyncssh = _load_asyncssh()
         try:
             return await coro
         except asyncssh.SFTPError as err:
@@ -207,6 +218,7 @@ class Storage:
 
     async def unlink(self, host_paths: list[str]) -> list[str]:
         """Remove links tm made; what could not be removed."""
+        asyncssh = _load_asyncssh()
         left = []
         for path in host_paths:
             try:
@@ -218,6 +230,7 @@ class Storage:
     async def probe_link(self, qbit_dir: str) -> None:
         """Make a file, hardlink it, and remove both: proof the folder takes
         hardlinks."""
+        asyncssh = _load_asyncssh()
         host_dir = self.host(qbit_dir)
         name = f".tm-link-test-{secrets.token_hex(4)}"
         first, second = f"{host_dir}/{name}", f"{host_dir}/{name}.link"

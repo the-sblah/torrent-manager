@@ -199,6 +199,38 @@ async def test_a_current_id_on_an_idle_hub_does_not_resync() -> None:
     await gen.aclose()
 
 
+async def test_a_client_that_left_is_listened_for_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = Hub()
+    assert not hub.listening
+    gen = hub.stream(Filter())
+    await first(gen)
+    assert hub.listening
+    await gen.aclose()
+    assert hub.listening  # its connection may just have dropped
+    monkeypatch.setattr("tm.sse.LINGER", 0.0)
+    assert not hub.listening
+
+
+async def test_a_skipped_delta_is_a_gap_for_whoever_was_there_before() -> None:
+    hub = Hub(coalesce=0.05, start_revision=1000)
+    hub.publish_delta(1001, [change(1, "a")], [])
+    hub.skip_delta(1002)
+    assert not hub._ring  # of no use to anybody now
+    gen = hub.stream(Filter(), 1001)
+    await first(gen)
+    assert EVENT_RESYNC in await first(gen)
+    await gen.aclose()
+
+    # Whoever fetched the list since is up to date.
+    gen = hub.stream(Filter(), 1002)
+    await first(gen)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(gen.__anext__(), 0.2)
+    await gen.aclose()
+
+
 # ── Backpressure ─────────────────────────────────────────────────────────
 
 
@@ -249,3 +281,44 @@ async def test_a_stream_opened_during_shutdown_is_told_at_once() -> None:
     frames = [text async for text in hub.stream(Filter())]
     assert len(frames) == 1 and frames[0].startswith(f"event: {EVENT_SHUTDOWN}\n")
     assert hub.client_count == 0
+
+
+# ── Memory ───────────────────────────────────────────────────────────────
+
+
+async def test_the_backlog_is_bounded_by_what_it_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The longer the poll interval, the larger each delta: a number of
+    deltas alone bounds nothing."""
+    monkeypatch.setattr("tm.sse.MAX_BUFFERED_CHANGES", 10)
+    hub = Hub(coalesce=0.05)
+    for revision in range(100, 110):
+        hub.publish_delta(revision, [change(1, f"{revision}-{n}") for n in range(4)], [])
+        assert sum(len(d.changes) for d in hub._ring) == hub._buffered <= 10
+    assert [d.revision for d in hub._ring] == [108, 109]
+
+    # What is still held is replayed, and what is gone is owned up to.
+    recent, old = hub.stream(Filter(), 107), hub.stream(Filter(), 105)
+    await first(recent)
+    assert len(payload(await first(recent))["changed"]) == 8
+    await first(old)
+    assert EVENT_RESYNC in await first(old)
+    await recent.aclose()
+    await old.aclose()
+
+
+async def test_one_huge_delta_is_kept_so_a_missed_one_is_noticed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("tm.sse.MAX_BUFFERED_CHANGES", 10)
+    hub = Hub(coalesce=0.05)
+    for revision in (100, 101):
+        hub.publish_delta(revision, [change(1, str(n)) for n in range(50)], [])
+    assert [d.revision for d in hub._ring] == [101]
+    assert hub._replayable(100) and not hub._replayable(99)
+
+
+async def test_the_backlog_counts_what_it_forgets() -> None:
+    hub = Hub(coalesce=0.05, backlog=3)
+    for revision in range(1, 9):
+        hub.publish_delta(revision, [change(1, "a"), change(1, "b")], [])
+    assert (len(hub._ring), hub._buffered) == (3, 6)

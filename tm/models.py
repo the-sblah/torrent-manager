@@ -139,9 +139,8 @@ class Instance(APIModel):
     # Never serialised: it is replayed to qBittorrent, not shown.
     password: str = Field(default="", exclude=True)
     enabled: bool = True
-    # Seconds. Excluded because the API exposes the effective interval, not
-    # the raw override.
-    poll_interval: int = Field(default=0, exclude=True)
+    # Seconds between polls; 0 follows poll.interval.
+    poll_interval: int = 0
     allowed_paths: list[str] = Field(default_factory=list)
     tls_skip_verify: bool = False
 
@@ -151,6 +150,9 @@ class Instance(APIModel):
     last_ok_at: int = omit_empty(0)
     api_version: str = omit_empty("")
     app_version: str = omit_empty("")
+
+    # Tells an instance from a later one that was given the same id.
+    created_at: int = Field(default=0, exclude=True)
 
     # Aggregates, filled by list queries.
     torrents: int = 0

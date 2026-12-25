@@ -5,6 +5,8 @@ folder that stands for the host's disk."""
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 
 import asyncssh
 import pytest
@@ -377,3 +379,9 @@ async def test_ssh_over_http(store: Store, host) -> None:
         assert report["ok"] and report["host_key"].startswith("ssh-ed25519 ")
         overview = (await api.get("/api/v1/cross-seed")).json()
         assert overview["ssh_instances"] == [host["instance"]]
+
+
+def test_asyncssh_is_not_loaded_until_a_host_is_used() -> None:
+    """It would weigh on every `tm` process, for the few that need it."""
+    code = "import sys, tm.cli.serve; sys.exit('asyncssh' in sys.modules)"
+    assert subprocess.run([sys.executable, "-c", code], check=False).returncode == 0

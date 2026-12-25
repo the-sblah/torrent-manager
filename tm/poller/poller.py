@@ -11,6 +11,7 @@ import contextlib
 import math
 import random
 import time
+from operator import attrgetter
 from typing import Any
 
 from tm import logging as tm_logging
@@ -21,7 +22,6 @@ from tm.models import (
     INSTANCE_UNAUTHORISED,
     INSTANCE_UNREACHABLE,
     Instance,
-    Torrent,
     TorrentRef,
     TorrentTracker,
     state_group,
@@ -32,7 +32,7 @@ from tm.qbit import Pool as ClientPool
 from tm.qbit.view import FIELD_MAP, View
 from tm.qbit.view import Torrent as ViewTorrent
 from tm.sse import EVENT_INSTANCE, Change, Hub
-from tm.store import Store, host_from_announce
+from tm.store import SAMPLE_BUCKET, Store, host_from_announce
 
 __all__ = ["Poller"]
 
@@ -44,32 +44,17 @@ ATTRIBUTION_BATCH = 40
 #: How often the pool reconciles its workers with the database.
 RECONCILE_INTERVAL = 15.0
 
-#: How often history samples are written, matching the sample bucket.
-SAMPLE_INTERVAL = 300.0
+#: After an action, how long an instance is polled faster than its interval,
+#: and how fast. qBittorrent answers from a view it refreshes every 1.5 s, so
+#: the poll made at once often predates the change.
+HURRY_FOR = 10.0
+HURRY_INTERVAL = 2.0
 
+#: The settings of an instance that change how it is polled, or how often.
+_SETTINGS = attrgetter("base_url", "username", "password", "tls_skip_verify", "poll_interval")
 
-def to_model(view_torrent: ViewTorrent) -> Torrent:
-    return Torrent(
-        hash=view_torrent.hash,
-        hash_v2=view_torrent.hash_v2,
-        name=view_torrent.name,
-        size=view_torrent.size,
-        progress=view_torrent.progress,
-        state=view_torrent.state,
-        state_group=state_group(view_torrent.state),
-        dl_speed=view_torrent.dl_speed,
-        up_speed=view_torrent.up_speed,
-        downloaded=view_torrent.downloaded,
-        uploaded=view_torrent.uploaded,
-        ratio=view_torrent.ratio,
-        eta=view_torrent.eta,
-        added_on=view_torrent.added_on,
-        completion_on=view_torrent.completion_on,
-        seeding_time=view_torrent.seeding_time,
-        category=view_torrent.category,
-        tags=view_torrent.tags,
-        save_path=view_torrent.save_path,
-    )
+#: How often what the store holds in memory is written.
+PERSIST_INTERVAL = 300.0
 
 
 def changed_fields(raw: dict[str, Any], view_torrent: ViewTorrent) -> dict[str, Any]:
@@ -77,16 +62,12 @@ def changed_fields(raw: dict[str, Any], view_torrent: ViewTorrent) -> dict[str, 
     names and values, so a delta carries only what actually changed."""
     out: dict[str, Any] = {}
     for qb_field in raw:
-        api_field = FIELD_MAP.get(qb_field)
-        if api_field is None:
-            continue
-        value, ok = view_torrent.api_value(api_field)
-        if ok:
-            out[api_field] = value
+        if api_field := FIELD_MAP.get(qb_field):
+            out[api_field] = getattr(view_torrent, api_field)
     if "state" in raw:
         out["state_group"] = state_group(view_torrent.state)
     # The identity has to travel with every delta, or a client cannot tell
-    # which row moved.
+    # which row moved. The other half, the instance, is the caller's to add.
     out["hash"] = view_torrent.hash
     return out
 
@@ -101,14 +82,30 @@ class _Worker:
         self._log = tm_logging.get("poller").bind(instance=instance.id, instance_name=instance.name)
         self.backoff = 0.0
         self.failures = 0
-        # Never yet: the monotonic clock counts from boot, so 0 would hold
-        # both back on a machine up for less than their interval.
-        self.last_sample = -math.inf
+        # Never yet: the monotonic clock counts from boot, so 0 would hold it
+        # back on a machine up for less than the interval.
         self.last_tracker = -math.inf
+        self.sampled_bucket = -1
         self.stale = False
+        self._hurry_until = -math.inf
+        self._wake = asyncio.Event()
 
     def update(self, instance: Instance) -> None:
+        if _SETTINGS(instance) != _SETTINGS(self.instance):
+            self._wake.set()
         self.instance = instance
+
+    def hurry(self) -> None:
+        # In a hurry already, the next poll is close enough: a script that
+        # acts on torrents one by one does not get a poll for each.
+        if time.monotonic() >= self._hurry_until:
+            self._wake.set()
+        self._hurry_until = time.monotonic() + HURRY_FOR
+
+    def _interval(self) -> float:
+        interval = float(self.instance.poll_every(int(self.poller.cfg.interval.total_seconds())))
+        hurried = time.monotonic() < self._hurry_until
+        return min(interval, HURRY_INTERVAL) if hurried else interval
 
     async def run(self) -> None:
         self._log.info("polling started")
@@ -129,10 +126,10 @@ class _Worker:
                         time.perf_counter() - started
                     )
                     await self._handle_success()
-                    wait = float(
-                        self.instance.poll_every(int(self.poller.cfg.interval.total_seconds()))
-                    )
-                await asyncio.sleep(wait)
+                    wait = self._interval()
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), wait)
+                self._wake.clear()
         except asyncio.CancelledError:
             self._log.info("polling stopped")
             raise
@@ -182,7 +179,8 @@ class _Worker:
         metrics.instance_up.labels(instance=name).set(1)
         metrics.instance_last_success.labels(instance=name).set(time.time())
 
-        if self.failures:
+        recovered = self.failures > 0
+        if recovered:
             self._log.info("instance recovered", failures=self.failures)
         self.failures, self.backoff = 0, 0.0
 
@@ -199,10 +197,12 @@ class _Worker:
                 metrics.instance_api_version.labels(
                     instance=name, api=api_version, app=app_version
                 ).set(1)
-        with contextlib.suppress(Exception):
-            await self.poller.store.set_instance_status(
-                self.instance.id, INSTANCE_OK, "", api_version, app_version
-            )
+        # Not at every poll: it would take the write lock to change nothing.
+        if recovered or self.instance.state != INSTANCE_OK:
+            with contextlib.suppress(Exception):
+                await self.poller.store.set_instance_status(
+                    self.instance.id, INSTANCE_OK, "", api_version, app_version
+                )
 
     async def _client(self) -> Client:
         return await self.poller.clients.get(
@@ -247,12 +247,13 @@ class _Worker:
                 raise
             except Exception as err:
                 self._log.warning("refreshing tracker attribution", error=str(err))
-        if now - self.last_sample >= SAMPLE_INTERVAL:
-            self.last_sample = now
+        # By the clock that files the samples: five minutes after the last one
+        # is now and then two buckets further.
+        bucket = int(time.time()) // SAMPLE_BUCKET
+        if bucket != self.sampled_bucket:
+            self.sampled_bucket = bucket
             try:
-                await self.poller.store.write_samples(
-                    self.instance.id, [to_model(t) for t in self.view.all()]
-                )
+                await self.poller.store.write_samples(self.instance.id, self.view.all())
             except asyncio.CancelledError:
                 raise
             except Exception as err:
@@ -261,26 +262,31 @@ class _Worker:
     async def _apply_changes(self, changed: dict[str, dict[str, Any]], removed: list[str]) -> None:
         """Write a sync delta to the store and publish it.
 
-        The store is written first: the SSE hub only ever forwards what is
-        already durable, so a reconnecting client and a live one see the
-        same thing.
+        The store has it first: the SSE hub only ever forwards what a query
+        would already answer, so a reconnecting client and a live one see
+        the same thing. What decides something is on disk by then; see
+        :mod:`tm.store.deferred` for what may still be in memory.
         """
         if not changed and not removed:
             return
 
         hashes: list[str] = []
-        rows: list[Torrent] = []
+        rows: list[ViewTorrent] = []
         for torrent_hash in changed:
             view_torrent = self.view.torrent(torrent_hash)
             if view_torrent is None:
                 continue
             hashes.append(view_torrent.hash)
-            rows.append(to_model(view_torrent))
+            rows.append(view_torrent)
 
         if rows:
             await self.poller.store.upsert_torrents(self.instance.id, rows)
         if removed:
             await self.poller.store.delete_torrents(self.instance.id, removed)
+
+        if not self.poller.hub.listening:
+            self.poller.hub.skip_delta(self.poller.store.revision)
+            return
 
         # Read back the enriched rows: tracker attribution, risk and
         # cross-seed counts live only in the database, and subscribers
@@ -296,7 +302,8 @@ class _Worker:
             full = by_hash.get(view_torrent.hash)
             if full is None:
                 continue
-            changes.append(Change(fields=changed_fields(raw, view_torrent), full=full))
+            fields = {"instance": self.instance.id, **changed_fields(raw, view_torrent)}
+            changes.append(Change(fields=fields, full=full))
 
         refs = [TorrentRef(instance=self.instance.id, hash=h) for h in removed]
         self.poller.hub.publish_delta(self.poller.store.revision, changes, refs)
@@ -371,6 +378,7 @@ class Poller:
         self._log = tm_logging.get("poller")
         self._workers: dict[int, tuple[_Worker, asyncio.Task[None]]] = {}
         self._reload = asyncio.Event()
+        self._last_persist = time.monotonic()
 
     def reload(self) -> None:
         """Reconcile now rather than at the next tick.
@@ -380,10 +388,17 @@ class Poller:
         """
         self._reload.set()
 
+    def hurry(self, instance_id: int) -> None:
+        """Poll one instance now, and often for a few seconds: something was
+        just asked of it, and its result should not wait a whole interval."""
+        if instance_id in self._workers:
+            self._workers[instance_id][0].hurry()
+
     async def run(self) -> None:
         try:
             while True:
                 await self._reconcile()
+                await self._persist_due()
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._reload.wait(), timeout=RECONCILE_INTERVAL)
                 self._reload.clear()
@@ -391,11 +406,25 @@ class Poller:
             await self._stop_all()
             raise
 
+    async def _persist_due(self) -> None:
+        """Have the store write what it holds, every few minutes.
+
+        Here rather than in the workers: an instance that stops answering
+        must not keep the others' readings, or its own last ones, in memory.
+        """
+        if time.monotonic() - self._last_persist < PERSIST_INTERVAL:
+            return
+        self._last_persist = time.monotonic()
+        try:
+            await self.store.persist()
+        except Exception as err:
+            self._log.warning("writing held data", error=str(err))
+
     async def _reconcile(self) -> None:
         """Start workers for new instances, stop them for removed or
         disabled ones, and leave the rest alone."""
         try:
-            instances = await self.store.list_instances()
+            instances = await self.store.list_instances(totals=False)
         except Exception as err:
             self._log.error("listing instances", error=str(err))
             return
@@ -408,11 +437,14 @@ class Poller:
         for instance_id in list(self._workers):
             worker, task = self._workers[instance_id]
             instance = want.get(instance_id)
-            if instance is None:
+            replaced = instance is not None and instance.created_at != worker.instance.created_at
+            if instance is None or replaced:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
                 del self._workers[instance_id]
+                if replaced:
+                    self.store.forget_held(instance_id)
                 continue
             worker.update(instance)
 

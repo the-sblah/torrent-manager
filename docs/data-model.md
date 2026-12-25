@@ -27,7 +27,7 @@ CREATE TABLE instances (
   username        TEXT    NOT NULL,
   password_enc    BLOB    NOT NULL,          -- see configuration.md § Secrets
   enabled         INTEGER NOT NULL DEFAULT 1,
-  poll_interval_s INTEGER NOT NULL DEFAULT 3,
+  poll_interval_s INTEGER NOT NULL DEFAULT 0,  -- 0 follows poll.interval
   allowed_paths   TEXT    NOT NULL DEFAULT '[]',  -- JSON array of save-path prefixes
   tls_skip_verify INTEGER NOT NULL DEFAULT 0,
   -- runtime status, updated by the poller
@@ -165,7 +165,9 @@ CREATE VIRTUAL TABLE torrents_fts USING fts5(
 
 -- ── Owned: history and audit ─────────────────────────────────────────────────
 
--- Coarse time series for graphs. One row per torrent per bucket, downsampled.
+-- Coarse time series for graphs. A torrent has a row for a bucket only if it
+-- differs from its row before; an empty infohash marks each bucket in which the
+-- instance was sampled. Read it through Store.samples, which fills the gaps.
 CREATE TABLE torrent_samples (
   instance_id INTEGER NOT NULL,
   infohash    TEXT    NOT NULL,
@@ -390,7 +392,12 @@ a time and can re-export that one. What is stored is the *digest* of the layout,
 **Soft delete, then hard delete.** A torrent that vanishes from an instance is removed
 from `torrents` immediately but its `audit_log` rows and `torrent_samples` survive, so
 "what happened to that release" remains answerable. `torrent_samples` for a gone torrent
-are pruned after the retention window like any other.
+are pruned after the retention window like any other, its last point with the audit log.
+
+**The speeds, transferred bytes, ratio, progress and `state` in `torrents` may be five
+minutes old, the ETA and seeding time an hour.** The running server holds the newest in
+memory to spare the disk, and its own reads include them. `state_group` is always current.
+See [architecture.md](architecture.md#what-waits-before-it-is-written).
 
 **Primary tracker attribution is cached, not joined at query time.** `torrents.tracker_id`
 is resolved once (announce host → `tracker_hosts` → tracker) and stored, because sorting
@@ -400,7 +407,7 @@ and filtering 100k rows by tracker must not require a per-row URL parse.
 
 | Table | Default retention | Mechanism |
 | --- | --- | --- |
-| `torrent_samples` | 14 days at 5-minute resolution | nightly `DELETE` by bucket |
+| `torrent_samples` | 14 days at 5-minute resolution | nightly `DELETE` by bucket, except the point of each torrent that still holds |
 | `rollup_hourly` | 2 years | nightly `DELETE` by hour |
 | `audit_log` | 1 year | nightly `DELETE` by `at` |
 | `sessions` | on expiry | nightly `DELETE` by `expires_at` |

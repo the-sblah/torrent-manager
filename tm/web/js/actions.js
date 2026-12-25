@@ -78,6 +78,13 @@ export function openDialog({ title, build, confirmLabel = 'Confirm', danger = fa
 const NEEDS_PARAMS = new Set(['set_category', 'add_tags', 'remove_tags', 'set_location',
   'set_limits', 'delete', 'cross_seed', 'force_start', 'set_auto_tmm', 'remove_public_trackers']);
 
+/** The field that shows an action was carried out, where there is one. */
+const SHOWN_BY = {
+  start: 'state', stop: 'state', force_start: 'state', recheck: 'state',
+  set_category: 'category', add_tags: 'tags', remove_tags: 'tags',
+  set_location: 'save_path',
+};
+
 /** Run an action over the current selection. */
 export async function run(action, targets) {
   if (!targets || !targets.length) {
@@ -92,7 +99,7 @@ export async function run(action, targets) {
   }
 
   const keys = targets.map((t) => `${t.instance}:${t.hash}`);
-  store.markPending(keys);
+  store.markPending(keys, SHOWN_BY[action]);
 
   try {
     const res = await api.post('torrents/actions', { action, targets, params });

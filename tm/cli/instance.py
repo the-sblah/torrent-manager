@@ -56,7 +56,9 @@ def add_instance(
     url: Annotated[str, typer.Option("--url", help="base URL of the Web UI")],
     username: Annotated[str, typer.Option("--username", "-u")] = "",
     password: Annotated[str, typer.Option("--password", "-p", help="read from stdin if '-'")] = "",
-    poll_interval: Annotated[int, typer.Option("--poll-interval", help="seconds; 0 = default")] = 0,
+    poll_interval: Annotated[
+        int, typer.Option("--poll-interval", min=0, help="seconds; 0 = default")
+    ] = 0,
     allowed_path: Annotated[list[str] | None, typer.Option("--allowed-path")] = None,
     tls_skip_verify: Annotated[bool, typer.Option("--tls-skip-verify")] = False,
     disabled: Annotated[bool, typer.Option("--disabled")] = False,
@@ -94,6 +96,9 @@ def edit_instance(
     username: Annotated[str, typer.Option("--username", "-u")] = "",
     password: Annotated[str, typer.Option("--password", "-p", help="read from stdin if '-'")] = "",
     enable: Annotated[bool | None, typer.Option("--enable/--disable")] = None,
+    poll_interval: Annotated[
+        int | None, typer.Option("--poll-interval", min=0, help="seconds; 0 = default")
+    ] = None,
 ) -> None:
     """Change an instance. Omitted options are left alone."""
     state = state_of(ctx)
@@ -110,6 +115,8 @@ def edit_instance(
             existing.password = password
             if enable is not None:
                 existing.enabled = enable
+            if poll_interval is not None:
+                existing.poll_interval = poll_interval
             await store.update_instance(existing)
         typer.echo(f"updated instance {ref}")
 

@@ -454,6 +454,39 @@ _FIRST_VISIBLE = """() => {
 }"""
 
 
+def test_a_row_stays_pending_until_its_action_shows(
+    browser: object, server: dict[str, str]
+) -> None:
+    """Nearly every delta says only that the seeding time moved. One of those
+    showed the row as settled while it still had its old state."""
+    page, problems = _signed_in(browser, server, 1280)
+    page.goto(f"{server['base']}/torrents")
+    page.wait_for_load_state("networkidle")
+    pending = page.evaluate(
+        """async () => {
+          const { store } = await import('/js/store.js');
+          const key = store.order[0];
+          const [instance, hash] = key.split(':');
+          const after = (field, delta) => {
+            store.markPending([key], field);
+            store.applyDelta({ changed: [{ instance: Number(instance), hash, ...delta }] });
+            const pending = Boolean(store.get(key)._pending);
+            store.clearPending(key);
+            return pending;
+          };
+          return {
+            other: after('state', { seeding_time: 5 }),
+            state: after('state', { state: 'stoppedUP' }),
+            tags: after('tags', { state: 'uploading' }),
+            nothing_shown: after(undefined, { seeding_time: 6 }),
+          };
+        }"""
+    )
+    assert pending == {"other": True, "state": False, "tags": True, "nothing_shown": False}
+    assert not problems, "\n".join(problems)
+    page.context.close()
+
+
 def test_the_torrent_rows_are_on_screen(browser: object, server: dict[str, str]) -> None:
     """Rows are absolutely positioned after the spacer that gives the table
     its height. Without top: 0 each sat below it — in the DOM, scrolled a

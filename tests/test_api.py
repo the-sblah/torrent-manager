@@ -307,6 +307,21 @@ async def test_instance_crud(signed_in: httpx.AsyncClient) -> None:
     assert (await signed_in.get("/api/v1/instances")).json()["items"] == []
 
 
+async def test_the_poll_interval_can_be_read_back(signed_in: httpx.AsyncClient) -> None:
+    """The settings form sends every field it was given. Unable to read the
+    interval, it put it back to the default whenever anything was edited."""
+    body = {"name": "box", "base_url": "http://box.test", "poll_interval": 30}
+    created = await signed_in.post("/api/v1/instances", json=body)
+    [listed] = (await signed_in.get("/api/v1/instances")).json()["items"]
+    assert created.json()["poll_interval"] == listed["poll_interval"] == 30
+
+    path = f"/api/v1/instances/{listed['id']}"
+    refused = await signed_in.put(path, json=body | {"poll_interval": -1})
+    assert refused.status_code == 422
+    reset = await signed_in.put(path, json=body | {"poll_interval": 0})
+    assert reset.json()["poll_interval"] == 0
+
+
 async def test_instance_password_never_leaves_the_process(signed_in: httpx.AsyncClient) -> None:
     response = await signed_in.post(
         "/api/v1/instances",

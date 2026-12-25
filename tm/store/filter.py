@@ -19,56 +19,34 @@ from typing import Any
 
 from tm.models import Torrent
 from tm.store.base import StoreError, placeholders
+from tm.store.deferred import live_sql
 
 __all__ = ["DEFAULT_LIMIT", "MAX_LIMIT", "SORT_COLUMNS", "Filter", "decode_cursor", "encode_cursor"]
 
 DEFAULT_LIMIT = 200
 MAX_LIMIT = 1000
 
-#: Maps API sort names to columns. Anything not listed here is rejected
+#: Maps API sort names to SQL. Anything not listed here is rejected
 #: rather than interpolated, which is also what keeps this injection-free.
 SORT_COLUMNS: dict[str, str] = {
     "name": "t.name",
     "size": "t.size",
-    "progress": "t.progress",
+    "progress": live_sql("progress"),
     "state": "t.state_group",
-    "dl_speed": "t.dl_speed",
-    "up_speed": "t.up_speed",
-    "downloaded": "t.downloaded",
-    "uploaded": "t.uploaded",
-    "ratio": "t.ratio",
-    "eta": "t.eta_s",
+    "dl_speed": live_sql("dl_speed"),
+    "up_speed": live_sql("up_speed"),
+    "downloaded": live_sql("downloaded"),
+    "uploaded": live_sql("uploaded"),
+    "ratio": live_sql("ratio"),
+    "eta": live_sql("eta_s"),
     "added_on": "t.added_on",
     "completion": "t.completion_on",
-    "seeding_time": "t.seeding_time_s",
+    "seeding_time": live_sql("seeding_time_s"),
     "category": "t.category",
     "save_path": "t.save_path",
     "risk": "t.risk",
     "instance": "i.name",
     "tracker": "k.slug",
-}
-
-#: Which torrent attribute a cursor must carry for a given sort. Kept beside
-#: SORT_COLUMNS so the two cannot drift: a sort with no entry here would
-#: page on the wrong value and silently skip or repeat rows.
-_SORT_ATTRS: dict[str, str] = {
-    "name": "name",
-    "size": "size",
-    "progress": "progress",
-    "state": "state_group",
-    "dl_speed": "dl_speed",
-    "up_speed": "up_speed",
-    "downloaded": "downloaded",
-    "uploaded": "uploaded",
-    "ratio": "ratio",
-    "eta": "eta",
-    "added_on": "added_on",
-    "completion": "completion_on",
-    "seeding_time": "seeding_time",
-    "category": "category",
-    "save_path": "save_path",
-    "risk": "risk",
-    "instance": "instance_name",
 }
 
 
@@ -95,8 +73,7 @@ class Filter:
     added_before: int | None = None
     added_after: int | None = None
     #: Scopes to one content group. It has deliberately no sort column:
-    #: nobody sorts by an opaque digest, and not adding one keeps the
-    #: parallel SORT_COLUMNS/_SORT_ATTRS maps out of this entirely.
+    #: nobody sorts by an opaque digest.
     content_key: str = ""
     sort: str = ""
     limit: int = 0
@@ -133,7 +110,7 @@ class Filter:
 
         add_in("t.instance_id", list(self.instances))
         add_in("k.slug", list(self.trackers))
-        add_in("t.state", list(self.states))
+        add_in(live_sql("state"), list(self.states))
         add_in("t.state_group", list(self.groups))
         add_in("t.category", list(self.categories))
         add_in("t.risk", list(self.risks))
@@ -167,9 +144,9 @@ class Filter:
         if self.content_key:
             add("ct.layout_key = ?", self.content_key)
         if self.ratio_lt is not None:
-            add("t.ratio < ?", self.ratio_lt)
+            add(f"{live_sql('ratio')} < ?", self.ratio_lt)
         if self.ratio_gt is not None:
-            add("t.ratio > ?", self.ratio_gt)
+            add(f"{live_sql('ratio')} > ?", self.ratio_gt)
         if self.added_before is not None:
             add("t.added_on < ?", self.added_before)
         if self.added_after is not None:
@@ -245,13 +222,6 @@ class Filter:
         if self.added_before is not None and not t.added_on < self.added_before:
             return False
         return not (self.added_after is not None and not t.added_on > self.added_after)
-
-    def sort_value(self, t: Torrent) -> Any:
-        """The value the cursor must carry for this filter's sort."""
-        _, _, name = self.resolve_sort()
-        if name == "tracker":
-            return t.tracker.slug if t.tracker else ""
-        return getattr(t, _SORT_ATTRS.get(name, "added_on"))
 
 
 def fts_query(query: str) -> str:

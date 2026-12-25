@@ -278,6 +278,7 @@ class CrossSeedQueries(StoreBase):
     ) -> list[SourceTorrent]:
         """Complete torrents matching ``filters``, with their content keys
         when the content scan has them."""
+        # The progress may be held in memory, but not that it is complete.
         where = ["t.progress >= 1", "t.size >= ?"]
         args: list[Any] = [min_size]
         if filters.instances:

@@ -7,6 +7,8 @@ read-modify-write.
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,12 +17,13 @@ __all__ = ["FIELD_MAP", "Torrent", "View", "qbit_id"]
 
 @dataclass(slots=True)
 class Torrent:
-    """The typed snapshot of one entry in the view."""
+    """The typed state of one torrent, which the view updates in place."""
 
     hash: str = ""
     hash_v2: str = ""
     name: str = ""
-    size: int = 0
+    wanted_size: int = 0
+    total_size: int = 0
     progress: float = 0.0
     state: str = ""
     dl_speed: int = 0
@@ -35,79 +38,67 @@ class Torrent:
     category: str = ""
     tags: list[str] = field(default_factory=list)
     save_path: str = ""
-    tracker_url: str = ""
 
-    def api_value(self, api_field: str) -> tuple[Any, bool]:
-        """The API-shaped value of one field, or ``(None, False)``."""
-        attr = _API_ATTRS.get(api_field)
-        if attr is None:
-            return None, False
-        return getattr(self, attr), True
+    @property
+    def size(self) -> int:
+        return self.wanted_size or self.total_size
 
 
-#: Translates qBittorrent's field names to the API's, so an SSE delta can
-#: carry only the fields that actually moved.
-FIELD_MAP: dict[str, str] = {
-    "name": "name",
-    "size": "size",
-    "total_size": "size",
-    "progress": "progress",
-    "state": "state",
-    "dlspeed": "dl_speed",
-    "upspeed": "up_speed",
-    "downloaded": "downloaded",
-    "uploaded": "uploaded",
-    "ratio": "ratio",
-    "eta": "eta",
-    "added_on": "added_on",
-    "completion_on": "completion_on",
-    "seeding_time": "seeding_time",
-    "category": "category",
-    "tags": "tags",
-    "save_path": "save_path",
-}
-
-_API_ATTRS: dict[str, str] = {
-    "name": "name",
-    "size": "size",
-    "progress": "progress",
-    "state": "state",
-    "dl_speed": "dl_speed",
-    "up_speed": "up_speed",
-    "downloaded": "downloaded",
-    "uploaded": "uploaded",
-    "ratio": "ratio",
-    "eta": "eta",
-    "added_on": "added_on",
-    "completion_on": "completion_on",
-    "seeding_time": "seeding_time",
-    "category": "category",
-    "tags": "tags",
-    "save_path": "save_path",
-}
-
-
-def _str(fields: dict[str, Any], key: str) -> str:
-    value = fields.get(key)
+def _str(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _num(fields: dict[str, Any], key: str) -> int:
-    value = fields.get(key)
+def _shared(value: Any) -> str:
+    """A string that many torrents have in common, kept in memory once."""
+    return sys.intern(_str(value))
+
+
+def _tags(value: Any) -> list[str]:
+    return [sys.intern(tag) for part in _str(value).split(",") if (tag := part.strip())]
+
+
+def _num(value: Any) -> int:
     if isinstance(value, bool):
         return 0
     return int(value) if isinstance(value, int | float) else 0
 
 
-def _float(fields: dict[str, Any], key: str) -> float:
-    value = fields.get(key)
+def _float(value: Any) -> float:
     if isinstance(value, bool):
         return 0.0
     return float(value) if isinstance(value, int | float) else 0.0
 
 
-def _split_commas(value: str) -> list[str]:
-    return [part.strip() for part in value.split(",") if part.strip()] if value.strip() else []
+#: qBittorrent's fields that tm keeps, as attributes of :class:`Torrent`, and
+#: how to read each. It reports some fifty more for every torrent. They would
+#: be most of the memory, and several move at every poll.
+_READERS: dict[str, tuple[str, Callable[[Any], Any]]] = {
+    "infohash_v2": ("hash_v2", _str),
+    "name": ("name", _str),
+    "size": ("wanted_size", _num),
+    "total_size": ("total_size", _num),
+    "progress": ("progress", _float),
+    "state": ("state", _shared),
+    "dlspeed": ("dl_speed", _num),
+    "upspeed": ("up_speed", _num),
+    "downloaded": ("downloaded", _num),
+    "uploaded": ("uploaded", _num),
+    "ratio": ("ratio", _float),
+    "eta": ("eta", _num),
+    "added_on": ("added_on", _num),
+    "completion_on": ("completion_on", _num),
+    "seeding_time": ("seeding_time", _num),
+    "category": ("category", _shared),
+    "tags": ("tags", _tags),
+    "save_path": ("save_path", _shared),
+}
+
+#: The same, as the API names them: what an SSE delta can carry.
+FIELD_MAP: dict[str, str] = {
+    **{key: attribute for key, (attribute, _) in _READERS.items() if key != "infohash_v2"},
+    "size": "size",
+    "total_size": "size",
+}
 
 
 def qbit_id(infohash: str, infohash_v2: str = "") -> str:
@@ -117,36 +108,11 @@ def qbit_id(infohash: str, infohash_v2: str = "") -> str:
     return infohash_v2[:40] if infohash_v2 else infohash
 
 
-def torrent_from(torrent_hash: str, fields: dict[str, Any]) -> Torrent:
-    torrent = Torrent(
-        hash=_str(fields, "infohash_v1") or _str(fields, "hash") or torrent_hash,
-        hash_v2=_str(fields, "infohash_v2"),
-        name=_str(fields, "name"),
-        size=_num(fields, "size") or _num(fields, "total_size"),
-        progress=_float(fields, "progress"),
-        state=_str(fields, "state"),
-        dl_speed=_num(fields, "dlspeed"),
-        up_speed=_num(fields, "upspeed"),
-        downloaded=_num(fields, "downloaded"),
-        uploaded=_num(fields, "uploaded"),
-        ratio=_float(fields, "ratio"),
-        eta=_num(fields, "eta"),
-        added_on=_num(fields, "added_on"),
-        completion_on=_num(fields, "completion_on"),
-        seeding_time=_num(fields, "seeding_time"),
-        category=_str(fields, "category"),
-        save_path=_str(fields, "save_path"),
-        tracker_url=_str(fields, "tracker"),
-    )
-    torrent.tags = _split_commas(_str(fields, "tags"))
-    return torrent
-
-
 class View:
     """An instance's merged torrent state."""
 
     def __init__(self) -> None:
-        self._raw: dict[str, dict[str, Any]] = {}
+        self._torrents: dict[str, Torrent] = {}
         self._rid = 0
 
     @property
@@ -160,77 +126,69 @@ class View:
         Used after a transport failure, where the instance's own delta
         buffer may have moved on while we were not listening.
         """
-        self._raw = {}
+        self._torrents = {}
         self._rid = 0
 
     def __len__(self) -> int:
-        return len(self._raw)
+        return len(self._torrents)
 
     def apply(self, data: Any) -> tuple[dict[str, dict[str, Any]], list[str]]:
         """Merge a sync payload.
 
-        Returns the raw changed fields per hash — so an SSE delta carries
-        only what actually moved — and the v1 infohashes of the torrents that
-        disappeared. qBittorrent keys a hybrid torrent by its truncated v2
-        hash, but the store keys every torrent by v1, so a removal reported
-        under the qBittorrent id would match no row.
+        Returns the raw changed fields per hash, of those tm keeps — so an SSE
+        delta carries only what actually moved — and the v1 infohashes of the
+        torrents that disappeared. qBittorrent keys a hybrid torrent by its
+        truncated v2 hash, but the store keys every torrent by v1, so a removal
+        reported under the qBittorrent id would match no row.
         """
+        before = self._torrents
         if data.full_update:
             # A full update is authoritative: anything absent from it is gone.
-            old = self._raw
-            self._raw = {}
-            changed: dict[str, dict[str, Any]] = {}
-            for torrent_hash, fields in data.torrents.items():
-                self._raw[torrent_hash] = dict(fields)
-                changed[torrent_hash] = fields
-            removed = [torrent_from(h, old[h]).hash for h in old if h not in self._raw]
-            self._rid = data.rid
-            return changed, removed
+            self._torrents = {}
 
-        changed = {}
+        changed: dict[str, dict[str, Any]] = {}
         for torrent_hash, fields in data.torrents.items():
-            current = self._raw.get(torrent_hash)
-            is_new = current is None
-            if current is None:
-                current = {}
-                self._raw[torrent_hash] = current
+            torrent = self._torrents.get(torrent_hash)
+            is_new = torrent is None
+            if torrent is None:
+                torrent = Torrent(hash=_str(fields.get("hash")) or torrent_hash)
+                self._torrents[torrent_hash] = torrent
             delta: dict[str, Any] = {}
-            for key, value in fields.items():
-                if key in current and _same_scalar(current[key], value):
+            v1 = _str(fields.get("infohash_v1"))
+            if v1 and v1 != torrent.hash:
+                torrent.hash = delta["infohash_v1"] = v1
+            for key, raw in fields.items():
+                if key not in _READERS:
                     continue
-                current[key] = value
-                delta[key] = value
+                attribute, read = _READERS[key]
+                value = read(raw)
+                if is_new or getattr(torrent, attribute) != value:
+                    setattr(torrent, attribute, value)
+                    delta[key] = raw
             if delta or is_new:
                 changed[torrent_hash] = delta
 
-        removed = []
-        for torrent_hash in data.torrents_removed:
-            if torrent_hash in self._raw:
-                removed.append(torrent_from(torrent_hash, self._raw.pop(torrent_hash)).hash)
+        if data.full_update:
+            removed = [t.hash for h, t in before.items() if h not in self._torrents]
+        else:
+            gone = (self._torrents.pop(h, None) for h in data.torrents_removed)
+            removed = [t.hash for t in gone if t is not None]
         self._rid = data.rid
-        return changed, removed
+        return changed, self._gone(removed)
+
+    def _gone(self, removed: list[str]) -> list[str]:
+        """Those that no torrent has any more. One whose id changes, as when a
+        magnet turns out to be hybrid, keeps its v1 hash."""
+        if not removed:
+            return removed
+        present = {t.hash for t in self.all()}
+        return [h for h in removed if h not in present]
 
     def torrent(self, torrent_hash: str) -> Torrent | None:
-        fields = self._raw.get(torrent_hash)
-        return torrent_from(torrent_hash, fields) if fields is not None else None
+        return self._torrents.get(torrent_hash)
 
     def hashes(self) -> list[str]:
-        return list(self._raw)
+        return list(self._torrents)
 
     def all(self) -> list[Torrent]:
-        return [torrent_from(h, f) for h, f in self._raw.items()]
-
-
-def _same_scalar(a: Any, b: Any) -> bool:
-    """Compare two decoded JSON values cheaply.
-
-    Anything that is not a scalar is treated as changed, which is safe: it
-    only costs an extra field in a delta.
-    """
-    if isinstance(a, bool) or isinstance(b, bool):
-        return a is b
-    if isinstance(a, int | float) and isinstance(b, int | float):
-        return a == b
-    if isinstance(a, str) and isinstance(b, str):
-        return a == b
-    return a is None and b is None
+        return list(self._torrents.values())

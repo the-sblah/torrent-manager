@@ -46,8 +46,10 @@ VOLUME /data
 EXPOSE 8080
 
 # Alive and its database answering; instances being reachable is not asked.
+# In bash: starting a Python with an HTTP client takes 0.2 s of processor time,
+# every 30 s.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/v1/healthz', timeout=4)"]
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /api/v1/healthz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r -t 4 _ status _ <&3 && [ \"$status\" = 200 ]"]
 
 ENTRYPOINT ["tm"]
 CMD ["serve"]

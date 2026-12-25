@@ -8,12 +8,15 @@ diagnostics to stderr, which is what makes `-o json | jq` work.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
 from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, _register_subcommands, app
 from tm.cli.output import format_bytes, format_duration, render, short_hash, truncate
+from tm.cli.serve import SWITCH_INTERVAL, AnnouncingServer
+from tm.poller import Poller
 
 _register_subcommands()
 runner = CliRunner()
@@ -95,6 +98,22 @@ def test_instance_lifecycle(workspace) -> None:
 
     assert tm(workspace, "-y", "instance", "remove", "1").exit_code == 0
     assert "(no rows)" in tm(workspace, "instance", "list").stdout
+
+
+def test_an_instance_poll_interval(workspace) -> None:
+    def interval() -> int:
+        listed = tm(workspace, "-o", "json", "instance", "list").stdout
+        return json.loads(listed)[0]["poll_interval"]
+
+    tm(workspace, "init")
+    tm(workspace, "instance", "add", "--name", "box", "--url", "http://b.test")
+    assert interval() == 0
+    assert tm(workspace, "instance", "edit", "box", "--poll-interval", "30").exit_code == 0
+    assert interval() == 30
+    tm(workspace, "instance", "edit", "box", "--name", "renamed")
+    assert interval() == 30
+    assert tm(workspace, "instance", "edit", "1", "--poll-interval", "-5").exit_code != 0
+    assert interval() == 30
 
 
 def test_a_duplicate_instance_name_is_a_usage_error(workspace) -> None:
@@ -313,6 +332,31 @@ def test_doctor_warns_about_a_missing_account(workspace) -> None:
 
 def test_doctor_warns_about_pending_migrations(workspace) -> None:
     assert "pending" in tm(workspace, "doctor").stdout
+
+
+# ── serve ────────────────────────────────────────────────────────────────
+
+
+def test_what_serve_connects(workspace, monkeypatch) -> None:
+    """Each part has its own tests."""
+    asked: list[int | str] = []
+    monkeypatch.setattr(Poller, "hurry", lambda poller, instance_id: asked.append(instance_id))
+    monkeypatch.setattr(Poller, "reload", lambda poller: asked.append("reload"))
+    intervals: list[float] = []
+    monkeypatch.setattr(sys, "setswitchinterval", intervals.append)
+
+    async def serve(server: AnnouncingServer, sockets: object = None) -> None:
+        deps = server.config.app.state.deps
+        try:
+            deps.actions._hurry(7)
+            deps.pollers.reload()
+        finally:
+            await deps.aclose()
+
+    monkeypatch.setattr(AnnouncingServer, "serve", serve)
+    assert tm(workspace, "serve").exit_code == 0
+    assert asked == [7, "reload"]
+    assert intervals == [SWITCH_INTERVAL]
 
 
 # ── Output helpers ───────────────────────────────────────────────────────

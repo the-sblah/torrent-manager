@@ -20,7 +20,7 @@ import asyncio
 import re
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from importlib import resources
@@ -70,6 +70,11 @@ def is_unique_violation(err: BaseException) -> bool:
 def now() -> int:
     """Seconds since the epoch, as every timestamp column stores it."""
     return int(time.time())
+
+
+def monotonic() -> float:
+    """Seconds that only ever go up, for how long something has waited."""
+    return time.monotonic()
 
 
 def placeholders(count: int) -> str:
@@ -150,6 +155,18 @@ class StoreBase:
         self._log = tm_logging.get("store")
         self._closed = False
 
+        # Writes held back for a while; see tm.store.deferred. By instance,
+        # then infohash.
+        self._live: dict[int, dict[str, Any]] = {}
+        self._trackers_read: dict[tuple[int, str], int] = {}
+        self._clocks_written = monotonic()
+        #: The last history point of each torrent, by instance: a new one is
+        #: stored only if it differs.
+        self._sampled: dict[int, dict[str, tuple[Any, ...]]] = {}
+        #: When each instance was created, to tell one from the next that
+        #: SQLite gives the same id.
+        self._instances_created: dict[int, int] = {}
+
         # Seeded from the wall clock so it keeps increasing across restarts;
         # a client reconnecting with an old id gets a resync rather than a
         # silently incomplete stream.
@@ -191,6 +208,8 @@ class StoreBase:
             conn = await aiosqlite.connect(self.path, isolation_level=None)
             conn.row_factory = sqlite3.Row
             await self._apply_pragmas(conn, first=index == 0)
+            for name, function in self._sql_functions().items():
+                await conn.create_function(name, -1, function)
             self._all.append(conn)
             self._pool.put_nowait(conn)
 
@@ -209,9 +228,14 @@ class StoreBase:
         await conn.execute("PRAGMA foreign_keys = ON")
 
     async def close(self) -> None:
-        """Release the pool, checkpointing the WAL on the way out."""
+        """Write what is still held in memory and release the pool,
+        checkpointing the WAL on the way out."""
         if self._closed:
             return
+        try:
+            await self.persist(everything=True)
+        except Exception as err:  # the next poll reads it again
+            self._log.warning("writing held data on close", error=str(err))
         self._closed = True
         if not self._all:
             return
@@ -251,24 +275,48 @@ class StoreBase:
             self._pool.put_nowait(conn)
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[aiosqlite.Connection]:
-        """Run a write transaction.
+    async def transaction(
+        self, committed: Callable[[], None] = lambda: None
+    ) -> AsyncIterator[aiosqlite.Connection]:
+        """Run a write transaction, then *committed*, for what follows from it
+        in memory.
 
         ``BEGIN IMMEDIATE`` takes the write lock up front rather than
         upgrading mid-transaction, which is what turns two concurrent
         read-then-write transactions from a deadlock into a short wait.
         """
         async with self._write_lock, self._conn() as conn:
-            await conn.execute("BEGIN IMMEDIATE")
             try:
+                await conn.execute("BEGIN IMMEDIATE")
                 yield conn
-                await conn.execute("COMMIT")
+                try:
+                    await conn.execute("COMMIT")
+                except asyncio.CancelledError:
+                    # Only the wait for it ends: the connection's thread has
+                    # it by now, and commits.
+                    committed()
+                    raise
+                committed()
             except BaseException:
                 # The COMMIT itself can fail too. Whatever failed, the
                 # connection goes back to the pool out of any transaction:
                 # left in one, it would hold the write lock for good.
-                if conn.in_transaction:
-                    await conn.execute("ROLLBACK")
+                await self._roll_back(conn)
+                raise
+
+    @staticmethod
+    async def _roll_back(conn: aiosqlite.Connection) -> None:
+        """End the transaction a connection is in, or is about to be in.
+
+        A cancelled caller stops waiting for its statement, but the
+        connection's thread still runs it: ``in_transaction`` says no while
+        a BEGIN waits for the lock. The thread takes statements in order, so
+        a ROLLBACK sent whatever it says comes after that BEGIN.
+        """
+        try:
+            await conn.execute("ROLLBACK")
+        except sqlite3.OperationalError as err:
+            if "no transaction is active" not in str(err):
                 raise
 
     # ── Query helpers ────────────────────────────────────────────────────
@@ -328,8 +376,18 @@ class StoreBase:
         # at runtime.
         async def prune_orphan_content(self) -> int: ...
         async def prune_orphan_drafts(self) -> int: ...
-        async def list_instances(self) -> list[Any]: ...
+        async def list_instances(self, *, totals: bool = ...) -> list[Any]: ...
         async def _attach_cross_seed(self, items: list[Any]) -> None: ...
+        def _sql_functions(self) -> dict[str, Any]: ...
+        def _hold_trackers_read(self, ref: Any) -> None: ...
+        async def persist(self, *, everything: bool = ...) -> None: ...
+        def _hold_live(self, instance_id: int, torrents: Sequence[Any]) -> list[Any]: ...
+        def _hold_written(self, instance_id: int, torrents: Iterable[Any]) -> None: ...
+        def _drop_held(self, instance_id: int, hashes: Iterable[str]) -> None: ...
+        def _write_next_reports(self, instance_id: int) -> None: ...
+        def _note_instances(self, created: dict[int, int]) -> None: ...
+        def forget_held(self, instance_id: int) -> None: ...
+        def _with_live(self, t: Any) -> Any: ...
         async def releases_by_id(self, ids: Sequence[int]) -> list[Any]: ...
         async def tracker_accounts(self) -> dict[int, Any]: ...
         async def latest_site_stats(self) -> dict[int, Any]: ...

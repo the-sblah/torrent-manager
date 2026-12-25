@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 import sys
 from collections.abc import Callable, Coroutine
 from datetime import datetime
+from types import FrameType
 from typing import Annotated, Any
 
 import typer
@@ -33,6 +35,12 @@ from tm.sites.worker import SiteStats
 from tm.sse import Hub
 from tm.store import Store
 from tm.upload import Service as UploadService
+
+#: How long a thread that computes keeps another one waiting, in seconds.
+#: SQLite calls Python back for each row that has a live column (see
+#: :mod:`tm.store.deferred`). While a thread parses release names, every one
+#: of those calls would wait for the default of 5 ms.
+SWITCH_INTERVAL = 0.0001
 
 
 def _periodic_sync(indexer: IndexerService, cfg: Config) -> Callable[[], Coroutine[Any, Any, None]]:
@@ -101,11 +109,25 @@ class AnnouncingServer(uvicorn.Server):
     shutdown. An event stream never finishes by itself, so every open tab
     used to hold the process for the whole grace period. Announcing first
     lets each stream end on its own, and the process exit promptly.
+
+    It also waits for a signal instead of looking for one ten times a second.
     """
 
     def __init__(self, hub: Hub, config: uvicorn.Config) -> None:
         super().__init__(config)
         self._hub = hub
+        self._stopping = asyncio.Event()
+        self._loop = asyncio.get_running_loop()
+
+    async def main_loop(self) -> None:
+        # Once a second all the same: a tick 0 also renews the Date header.
+        while not await self.on_tick(0):
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stopping.wait(), 1)
+
+    def handle_exit(self, sig: int, frame: FrameType | None) -> None:
+        super().handle_exit(sig, frame)
+        self._loop.call_soon_threadsafe(self._stopping.set)
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         self._hub.shutdown()
@@ -135,6 +157,7 @@ def serve(
     log = get("serve")
     metrics.set_build_info(__version__, build_revision(), sys.version.split()[0])
     metrics.mark_started()
+    sys.setswitchinterval(SWITCH_INTERVAL)
 
     async def run() -> None:
         store, key_source = await _open_store(cfg)
@@ -168,7 +191,7 @@ def serve(
             version=__version__,
             commit=build_revision(),
             started=datetime.now(),
-            actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll),
+            actions=Dispatcher(store, clients, hub, cfg.actions, cfg.poll, pollers.hurry),
             indexer=indexer,
             content=scanner,
             upload=UploadService(store, clients, cfg.poll.timeout.total_seconds(), __version__),
@@ -179,6 +202,7 @@ def serve(
             sites=sites,
             crossseed=crossseed,
             risk=risk,
+            pollers=pollers,
         )
         # Maintenance and the library sync run even with --no-poll: both are
         # about the database, not the instances.

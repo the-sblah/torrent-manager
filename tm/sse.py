@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import time
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -68,10 +70,16 @@ EVENT_SHUTDOWN = "shutdown"
 #: fills the log of whatever proxy sits in front.
 RECONNECT_MS = 10_000
 
-#: How many published deltas are retained for reconnects. Each holds every
-#: torrent changed in one poll (hundreds on a busy instance, as seeding time
-#: ticks), so 20 polls, about a minute, is kept rather than 512 (~1.3 GB).
+#: How many published deltas are retained for reconnects: about a minute at
+#: the default poll interval.
 DEFAULT_BACKLOG = 20
+#: How many torrent changes they may hold in all, each a full row. A delta
+#: carries everything that moved in one poll, thousands of rows when polls are
+#: far apart, so their number alone bounds nothing.
+MAX_BUFFERED_CHANGES = 5_000
+#: How long deltas are still kept once the last client has left, in seconds.
+#: It may only have lost its connection, and be back for what it missed.
+LINGER = 60.0
 #: Minimum gap between flushes to one client, so a burst on a busy instance
 #: cannot flood a slow browser.
 DEFAULT_COALESCE = 0.5
@@ -195,16 +203,32 @@ class Hub:
         self._ring: deque[_BufferedDelta] = deque(
             maxlen=backlog if backlog > 0 else DEFAULT_BACKLOG
         )
+        self._buffered = 0
         # The store's revision when this process started. Anything below it
         # was issued by a previous process, whose deltas are gone.
+        # So are those of this one that :meth:`skip_delta` was told of.
         self._start_revision = start_revision
+        self._last_left = -math.inf
         self._shutting_down = False
 
     @property
     def client_count(self) -> int:
         return len(self._clients)
 
+    @property
+    def listening(self) -> bool:
+        """Whether a delta could still reach somebody. Publishing one takes
+        a full row per torrent from the database, for nothing otherwise."""
+        return bool(self._clients) or time.monotonic() - self._last_left < LINGER
+
     # ── Publishing ───────────────────────────────────────────────────────
+
+    def skip_delta(self, revision: int) -> None:
+        """Note a change that was not published, because nobody listens. A
+        client that comes back from before it is told to resync."""
+        self._ring.clear()
+        self._buffered = 0
+        self._start_revision = revision
 
     def publish_delta(
         self, revision: int, changes: list[Change], removed: list[TorrentRef]
@@ -213,10 +237,23 @@ class Hub:
         if not changes and not removed:
             return
         delta = _BufferedDelta(revision=revision, changes=changes, removed=removed)
-        self._ring.append(delta)
+        self._remember(delta)
         metrics.sse_events.labels(event=EVENT_TORRENTS).inc()
         for client in list(self._clients):
             client.offer(delta)
+
+    def _remember(self, delta: _BufferedDelta) -> None:
+        if len(self._ring) == self._ring.maxlen:
+            self._forget_oldest()
+        self._ring.append(delta)
+        self._buffered += len(delta.changes)
+        # The newest stays whatever its size: it is what tells a client that
+        # missed the others to resync.
+        while self._buffered > MAX_BUFFERED_CHANGES and len(self._ring) > 1:
+            self._forget_oldest()
+
+    def _forget_oldest(self) -> None:
+        self._buffered -= len(self._ring.popleft().changes)
 
     def publish(self, event: str, revision: int, data: Any) -> None:
         """Send a non-torrent event to every client, unfiltered.
@@ -280,6 +317,7 @@ class Hub:
         finally:
             client.closed = True
             self._clients.discard(client)
+            self._last_left = time.monotonic()
             metrics.sse_clients.set(len(self._clients))
 
     def _replayable(self, last_id: int) -> bool:
