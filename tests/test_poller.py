@@ -22,7 +22,7 @@ from tests.fake_qbit import FakeQbit
 from tm.config import Config
 from tm.models import INSTANCE_OK, INSTANCE_UNAUTHORISED, INSTANCE_UNREACHABLE, Instance, Torrent
 from tm.poller import Poller
-from tm.poller.poller import changed_fields, to_model
+from tm.poller.poller import changed_fields
 from tm.qbit import MainData, Pool
 from tm.qbit.view import View
 from tm.sse import Hub
@@ -84,6 +84,21 @@ def test_a_delta_reports_only_what_moved() -> None:
     changed, _ = view.apply(sync(rid=2, torrents={"a": {"uploaded": 500, "ratio": 0.0}}))
     # ratio was resent unchanged, so it is not part of the delta.
     assert changed == {"a": {"uploaded": 500}}
+
+
+def test_a_field_tm_does_not_read_is_not_a_change() -> None:
+    """qBittorrent reports some that move at every poll, for every torrent."""
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"name": "A", "reannounce": 60}}))
+    changed, _ = view.apply(sync(rid=2, torrents={"a": {"reannounce": 57, "popularity": 1.2}}))
+    assert changed == {}
+
+
+def test_a_full_update_reports_what_is_empty_too() -> None:
+    """It may follow a time without news, in which the upload stopped."""
+    view = View()
+    changed, _ = view.apply(sync(full=True, torrents={"a": {"upspeed": 0, "category": ""}}))
+    assert changed == {"a": {"upspeed": 0, "category": ""}}
 
 
 def test_an_unchanged_resend_produces_no_delta() -> None:
@@ -175,6 +190,16 @@ def test_total_size_is_the_fallback_for_size() -> None:
     assert torrent.size == 99
 
 
+def test_the_fallback_for_size_outlives_the_size() -> None:
+    """No file of the torrent is wanted any more."""
+    view = View()
+    view.apply(sync(full=True, torrents={"a": {"size": 40, "total_size": 99}}))
+    view.apply(sync(rid=2, torrents={"a": {"size": 0}}))
+    torrent = view.torrent("a")
+    assert torrent is not None
+    assert torrent.size == 99
+
+
 def test_tags_are_split() -> None:
     view = View()
     view.apply(sync(full=True, torrents={"a": {"tags": "keep, hd"}}))
@@ -227,14 +252,6 @@ def test_unknown_qbit_fields_are_dropped() -> None:
     torrent = view.torrent("a")
     assert torrent is not None
     assert "some_new_qbit_field" not in changed_fields({"some_new_qbit_field": 1}, torrent)
-
-
-def test_to_model_fills_the_state_group() -> None:
-    view = View()
-    view.apply(sync(full=True, torrents={"a": {"state": "uploading", "name": "A"}}))
-    torrent = view.torrent("a")
-    assert torrent is not None
-    assert to_model(torrent).state_group == "seeding"
 
 
 # ── The poll cycle ───────────────────────────────────────────────────────

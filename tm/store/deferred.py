@@ -33,15 +33,23 @@ mirror take theirs along.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from itertools import batched
 from operator import attrgetter
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import aiosqlite
 
 from tm.models import Torrent, TorrentRef, state_group
 from tm.store.base import StoreBase, monotonic, now
+
+if TYPE_CHECKING:
+    from tm.qbit.view import Torrent as ViewTorrent
+
+    #: A torrent as its instance reports it. The poller hands over those of its
+    #: view, which spares a copy of each at every poll. They must stay as they
+    #: are until the call returns: what is held is read from them again then.
+    Reported = Torrent | ViewTorrent
 
 __all__ = ["CLOCKS_HOLD", "LIVE_COLUMNS", "DeferredWrites", "Held", "live_sql"]
 
@@ -80,7 +88,7 @@ class Held(NamedTuple):
     written: tuple[Any, ...]
 
     @classmethod
-    def of(cls, t: Torrent) -> Held:
+    def of(cls, t: Reported) -> Held:
         return cls._make((*_live(t), (*_others(t), *t.tags)))
 
     def may_wait(self, before: Held | None) -> bool:
@@ -172,12 +180,12 @@ class DeferredWrites(StoreBase):
 
     # ── Live columns ─────────────────────────────────────────────────────
 
-    def _hold_live(self, instance_id: int, torrents: list[Torrent]) -> list[Torrent]:
+    def _hold_live(self, instance_id: int, torrents: Sequence[Reported]) -> list[Reported]:
         """Hold the live columns of those of *torrents* that may wait. Returns
         the others: they have to be written now, and until they are, readers
         go on with their rows and what is held of them."""
         held = self._live.setdefault(instance_id, {})
-        urgent: list[Torrent] = []
+        urgent: list[Reported] = []
         for t in torrents:
             new = Held.of(t)
             if new.may_wait(held.get(t.hash)):
@@ -186,7 +194,7 @@ class DeferredWrites(StoreBase):
                 urgent.append(t)
         return urgent
 
-    def _hold_written(self, instance_id: int, torrents: Iterable[Torrent]) -> None:
+    def _hold_written(self, instance_id: int, torrents: Iterable[Reported]) -> None:
         """Hold the live columns of torrents just written."""
         self._live.setdefault(instance_id, {}).update((t.hash, Held.of(t)) for t in torrents)
 

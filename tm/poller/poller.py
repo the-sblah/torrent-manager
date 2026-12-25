@@ -22,7 +22,6 @@ from tm.models import (
     INSTANCE_UNAUTHORISED,
     INSTANCE_UNREACHABLE,
     Instance,
-    Torrent,
     TorrentRef,
     TorrentTracker,
     state_group,
@@ -58,41 +57,13 @@ _SETTINGS = attrgetter("base_url", "username", "password", "tls_skip_verify", "p
 PERSIST_INTERVAL = 300.0
 
 
-def to_model(view_torrent: ViewTorrent) -> Torrent:
-    return Torrent(
-        hash=view_torrent.hash,
-        hash_v2=view_torrent.hash_v2,
-        name=view_torrent.name,
-        size=view_torrent.size,
-        progress=view_torrent.progress,
-        state=view_torrent.state,
-        state_group=state_group(view_torrent.state),
-        dl_speed=view_torrent.dl_speed,
-        up_speed=view_torrent.up_speed,
-        downloaded=view_torrent.downloaded,
-        uploaded=view_torrent.uploaded,
-        ratio=view_torrent.ratio,
-        eta=view_torrent.eta,
-        added_on=view_torrent.added_on,
-        completion_on=view_torrent.completion_on,
-        seeding_time=view_torrent.seeding_time,
-        category=view_torrent.category,
-        tags=view_torrent.tags,
-        save_path=view_torrent.save_path,
-    )
-
-
 def changed_fields(raw: dict[str, Any], view_torrent: ViewTorrent) -> dict[str, Any]:
     """Translate the raw qBittorrent field names that moved into the API's
     names and values, so a delta carries only what actually changed."""
     out: dict[str, Any] = {}
     for qb_field in raw:
-        api_field = FIELD_MAP.get(qb_field)
-        if api_field is None:
-            continue
-        value, ok = view_torrent.api_value(api_field)
-        if ok:
-            out[api_field] = value
+        if api_field := FIELD_MAP.get(qb_field):
+            out[api_field] = getattr(view_torrent, api_field)
     if "state" in raw:
         out["state_group"] = state_group(view_torrent.state)
     # The identity has to travel with every delta, or a client cannot tell
@@ -279,9 +250,7 @@ class _Worker:
         if bucket != self.sampled_bucket:
             self.sampled_bucket = bucket
             try:
-                await self.poller.store.write_samples(
-                    self.instance.id, [to_model(t) for t in self.view.all()]
-                )
+                await self.poller.store.write_samples(self.instance.id, self.view.all())
             except asyncio.CancelledError:
                 raise
             except Exception as err:
@@ -299,13 +268,13 @@ class _Worker:
             return
 
         hashes: list[str] = []
-        rows: list[Torrent] = []
+        rows: list[ViewTorrent] = []
         for torrent_hash in changed:
             view_torrent = self.view.torrent(torrent_hash)
             if view_torrent is None:
                 continue
             hashes.append(view_torrent.hash)
-            rows.append(to_model(view_torrent))
+            rows.append(view_torrent)
 
         if rows:
             await self.poller.store.upsert_torrents(self.instance.id, rows)

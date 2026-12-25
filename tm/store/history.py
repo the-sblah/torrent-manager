@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from tm.models import Sample, Torrent, TorrentRef
+from tm.models import Sample, TorrentRef
 from tm.store.base import StoreBase, StoreError, now
 from tm.store.deferred import live_sql
+
+if TYPE_CHECKING:
+    from tm.store.deferred import Reported
 
 __all__ = ["SAMPLE_BUCKET", "HistoryQueries", "RollupPoint", "Stats"]
 
@@ -90,7 +94,7 @@ class HistoryQueries(StoreBase):
 
     # ── Samples ──────────────────────────────────────────────────────────
 
-    async def write_samples(self, instance_id: int, torrents: list[Torrent]) -> None:
+    async def write_samples(self, instance_id: int, torrents: Sequence[Reported]) -> None:
         """Record a history point per torrent, at bucket resolution.
 
         Only a point that differs from the torrent's last one is stored: most

@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import batched
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tm.models import Torrent, TorrentRef, TrackerRef, state_group
 from tm.store.base import NotFoundError, StoreBase, now, placeholders, split_tags
 from tm.store.deferred import live_sql
 from tm.store.filter import Cursor, Filter, decode_cursor, encode_cursor
+
+if TYPE_CHECKING:
+    from tm.store.deferred import Reported
 
 __all__ = ["TorrentPage", "TorrentQueries"]
 
@@ -70,7 +74,7 @@ _UPDATE_IDENTITY = """
       AND (infohash_v2 != ?3 OR name != ?4 OR size != ?5 OR added_on != ?6)"""
 
 
-def _row(instance_id: int, t: Torrent) -> tuple[Any, ...]:
+def _row(instance_id: int, t: Reported) -> tuple[Any, ...]:
     """A torrent as :data:`_UPSERT` takes it."""
     timestamp = now()
     return (
@@ -151,7 +155,7 @@ class TorrentQueries(StoreBase):
 
     # ── Writes from the poller ───────────────────────────────────────────
 
-    async def upsert_torrents(self, instance_id: int, torrents: list[Torrent]) -> None:
+    async def upsert_torrents(self, instance_id: int, torrents: Sequence[Reported]) -> None:
         """Write a batch of full torrent rows for one instance.
 
         The poller sends complete objects: it already holds the instance's
