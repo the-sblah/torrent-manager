@@ -122,6 +122,22 @@ def test_a_hybrid_torrent_is_removed_under_its_v1_hash() -> None:
     assert removed == ["a" * 40]
 
 
+@pytest.mark.parametrize("full", [False, True])
+def test_a_torrent_that_gets_a_new_id_is_not_removed(full: bool) -> None:
+    """A magnet that turns out to be a hybrid torrent: qBittorrent now has it
+    under its v2 hash, and tm still under its v1 hash."""
+    v1, v2 = "a" * 40, "b" * 64
+    view = View()
+    view.apply(sync(full=True, torrents={v1: {"name": "H", "infohash_v1": v1}}))
+    fields = {"name": "H", "infohash_v1": v1, "infohash_v2": v2}
+    changed, removed = view.apply(
+        sync(rid=2, full=full, torrents={v2[:40]: fields}, removed=[] if full else [v1])
+    )
+    assert list(changed) == [v2[:40]]
+    assert removed == []
+    assert [t.hash for t in view.all()] == [v1]
+
+
 def test_reset_forces_a_full_resync() -> None:
     """After a transport failure the instance's own delta buffer may have
     moved on, so the next sync has to start over."""

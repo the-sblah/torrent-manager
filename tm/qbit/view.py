@@ -185,7 +185,7 @@ class View:
                 changed[torrent_hash] = fields
             removed = [torrent_from(h, old[h]).hash for h in old if h not in self._raw]
             self._rid = data.rid
-            return changed, removed
+            return changed, self._gone(removed)
 
         changed = {}
         for torrent_hash, fields in data.torrents.items():
@@ -208,7 +208,15 @@ class View:
             if torrent_hash in self._raw:
                 removed.append(torrent_from(torrent_hash, self._raw.pop(torrent_hash)).hash)
         self._rid = data.rid
-        return changed, removed
+        return changed, self._gone(removed)
+
+    def _gone(self, removed: list[str]) -> list[str]:
+        """Those that no torrent has any more. One whose id changes, as when a
+        magnet turns out to be hybrid, keeps its v1 hash."""
+        if not removed:
+            return removed
+        present = {t.hash for t in self.all()}
+        return [h for h in removed if h not in present]
 
     def torrent(self, torrent_hash: str) -> Torrent | None:
         fields = self._raw.get(torrent_hash)
