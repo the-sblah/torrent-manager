@@ -685,10 +685,10 @@ async def test_an_instance_replaced_under_the_same_id_starts_over(
     again = await store.create_instance(Instance(name="other", base_url="http://qb.test:8080"))
     assert again.id == before.instance.id
     await store.list_instances()  # a page, before the old worker's last word
-    await store.upsert_torrents(again.id, [Torrent(hash="old")])
+    await store.write_samples(again.id, [Torrent(instance=again.id, hash="old")])
     await running._reconcile()
     assert next(iter(running._workers.values()))[0] is not before
-    assert "old" not in store._live.get(again.id, {})
+    assert "old" not in store._sampled.get(again.id, {})
 
 
 @pytest.fixture

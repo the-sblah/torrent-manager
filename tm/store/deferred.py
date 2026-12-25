@@ -141,7 +141,7 @@ class DeferredWrites(StoreBase):
     def _note_instances(self, created: dict[int, int]) -> None:
         """Drop what is held for instances that another process removed, even
         if it gave their id to a new one since."""
-        for instance_id in {*self._live, *(k[0] for k in self._trackers_read)}:
+        for instance_id in {*self._live, *self._sampled, *(k[0] for k in self._trackers_read)}:
             at = created.get(instance_id)
             if at is None or self._instances_created.get(instance_id, at) != at:
                 self.forget_held(instance_id)
@@ -165,6 +165,7 @@ class DeferredWrites(StoreBase):
     def forget_held(self, instance_id: int) -> None:
         """Drop everything held for an instance."""
         self._live.pop(instance_id, None)
+        self._sampled.pop(instance_id, None)
         self._trackers_read = {
             k: at for k, at in self._trackers_read.items() if k[0] != instance_id
         }
@@ -191,9 +192,10 @@ class DeferredWrites(StoreBase):
 
     def _drop_held(self, instance_id: int, hashes: Iterable[str]) -> None:
         """Drop what is held for some torrents of an instance."""
-        held = self._live.get(instance_id, {})
+        held, sampled = self._live.get(instance_id, {}), self._sampled.get(instance_id, {})
         for infohash in hashes:
             held.pop(infohash, None)
+            sampled.pop(infohash, None)
             self._trackers_read.pop((instance_id, infohash), None)
 
     def _write_next_reports(self, instance_id: int) -> None:

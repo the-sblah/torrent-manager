@@ -13,9 +13,12 @@ __all__ = ["SAMPLE_BUCKET", "HistoryQueries", "RollupPoint", "Stats"]
 
 #: The history resolution. Five minutes is fine enough to give a 72-hour
 #: seeding window a believable slope, which is what the risk projection
-#: needs, and coarse enough that a 3-second poll costs one row per torrent
-#: per bucket rather than one per poll.
+#: needs, and coarse enough that a 3-second poll costs at most one row per
+#: torrent per bucket rather than one per poll.
 SAMPLE_BUCKET = 5 * 60
+#: The infohash under which ``torrent_samples`` keeps the buckets in which an
+#: instance was sampled.
+EVERY_TORRENT = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -90,32 +93,80 @@ class HistoryQueries(StoreBase):
     async def write_samples(self, instance_id: int, torrents: list[Torrent]) -> None:
         """Record a history point per torrent, at bucket resolution.
 
-        Re-writing the same bucket replaces it, so a poll every 3s costs one
-        row per torrent per five minutes rather than one per poll.
+        Only a point that differs from the torrent's last one is stored: most
+        torrents transfer nothing most of the time, and each point is on a
+        disk page of its own. The bucket itself is stored once for the
+        instance, under :data:`EVERY_TORRENT`, which tells :meth:`samples` how
+        far the last point of a torrent holds, and where nobody was looking.
+
+        Writing the same bucket again replaces it.
         """
         if not torrents:
             return
+        # Forgotten until it is stored, and read again if it was not: a
+        # cancelled write may have been committed.
+        last = self._sampled.pop(instance_id, None)
+        if last is None:
+            last = await self._last_samples(instance_id)
+        points: dict[str, tuple[Any, ...]] = {
+            t.hash: (t.uploaded, t.downloaded, t.ratio, t.up_speed) for t in torrents
+        }
         bucket = (now() // SAMPLE_BUCKET) * SAMPLE_BUCKET
-        await self.execute_many(
-            """INSERT INTO torrent_samples
-                   (instance_id, infohash, bucket, uploaded, downloaded, ratio, up_speed)
-               VALUES (?,?,?,?,?,?,?)
-               ON CONFLICT(instance_id, infohash, bucket) DO UPDATE SET
-                   uploaded=excluded.uploaded, downloaded=excluded.downloaded,
-                   ratio=excluded.ratio, up_speed=excluded.up_speed""",
-            [
-                (instance_id, t.hash, bucket, t.uploaded, t.downloaded, t.ratio, t.up_speed)
-                for t in torrents
-            ],
+        # When the clock was put back, there are points after this one already.
+        # Until time gets past them, none can be taken for a torrent's last.
+        later = await self.fetch_value(
+            "SELECT 1 FROM torrent_samples WHERE instance_id = ? AND infohash = ? AND bucket > ?",
+            (instance_id, EVERY_TORRENT, bucket),
         )
+        moved = [(h, *point) for h, point in points.items() if later or last.get(h) != point]
+        async with self.transaction() as conn:
+            await conn.executemany(
+                """INSERT INTO torrent_samples
+                       (instance_id, bucket, infohash, uploaded, downloaded, ratio, up_speed)
+                   VALUES (?,?,?,?,?,?,?)
+                   ON CONFLICT(instance_id, infohash, bucket) DO UPDATE SET
+                       uploaded=excluded.uploaded, downloaded=excluded.downloaded,
+                       ratio=excluded.ratio, up_speed=excluded.up_speed""",
+                [(instance_id, bucket, *row) for row in [(EVERY_TORRENT, 0, 0, 0.0, 0), *moved]],
+            )
+        if not later:
+            self._sampled[instance_id] = points
+
+    async def _last_samples(self, instance_id: int) -> dict[str, tuple[Any, ...]]:
+        """The last point stored of each torrent since it was added, for the
+        first bucket after a start."""
+        rows = await self.fetch_all(
+            # CROSS: torrents first. Left to choose, SQLite reads the whole
+            # history instead while it has no statistics on it.
+            """SELECT s.infohash, s.uploaded, s.downloaded, s.ratio, s.up_speed
+               FROM torrents t CROSS JOIN torrent_samples s
+                   ON s.instance_id = t.instance_id AND s.infohash = t.infohash
+                  AND s.bucket = (SELECT MAX(bucket) FROM torrent_samples
+                                  WHERE instance_id = t.instance_id AND infohash = t.infohash)
+                  AND s.bucket > t.first_seen_at - ?2
+               WHERE t.instance_id = ?1""",
+            (instance_id, SAMPLE_BUCKET),
+        )
+        return {row[0]: tuple(row[1:]) for row in rows}
 
     async def samples(self, ref: TorrentRef, since: int) -> list[Sample]:
-        """A torrent's history within a window."""
+        """A torrent's history within a window: a point for every bucket in
+        which its instance was sampled, each being the last one stored. Of the
+        time before it was last added, only the points stored."""
         rows = await self.fetch_all(
-            """SELECT bucket, uploaded, downloaded, ratio, up_speed FROM torrent_samples
-               WHERE instance_id = ? AND infohash = ? AND bucket >= ?
-               ORDER BY bucket""",
-            (ref.instance, ref.hash, since),
+            """SELECT b.bucket, s.uploaded, s.downloaded, s.ratio, s.up_speed
+               FROM (SELECT DISTINCT bucket FROM torrent_samples
+                     WHERE instance_id = ?1 AND infohash IN (?2, ?3) AND bucket >= ?4) b
+               JOIN torrent_samples s
+                   ON s.instance_id = ?1 AND s.infohash = ?2
+                  AND s.bucket = (SELECT MAX(bucket) FROM torrent_samples
+                                  WHERE instance_id = ?1 AND infohash = ?2
+                                    AND bucket <= b.bucket)
+               WHERE s.bucket = b.bucket OR b.bucket >= (
+                   SELECT first_seen_at FROM torrents
+                   WHERE instance_id = ?1 AND infohash = ?2)
+               ORDER BY b.bucket""",
+            (ref.instance, ref.hash, EVERY_TORRENT, since),
         )
         return [
             Sample(bucket=row[0], uploaded=row[1], downloaded=row[2], ratio=row[3], up_speed=row[4])
@@ -129,33 +180,15 @@ class HistoryQueries(StoreBase):
         when there is not enough history to say anything, because assuming
         a torrent will make it is the optimistic error.
         """
-        since = now() - window_seconds
-        row = await self.fetch_one(
-            """SELECT COUNT(*), COALESCE(MIN(bucket),0), COALESCE(MAX(bucket),0)
-               FROM torrent_samples WHERE instance_id = ? AND infohash = ? AND bucket >= ?""",
-            (ref.instance, ref.hash, since),
-        )
-        if row is None:
+        samples = await self.samples(ref, now() - window_seconds)
+        if len(samples) < 2:
             return 0.0
-        count, first_bucket, last_bucket = row[0], row[1], row[2]
-        if count < 2 or last_bucket <= first_bucket:
-            return 0.0
-
-        first = await self.fetch_value(
-            "SELECT uploaded FROM torrent_samples WHERE instance_id=? AND infohash=? AND bucket=?",
-            (ref.instance, ref.hash, first_bucket),
-            default=0,
-        )
-        last = await self.fetch_value(
-            "SELECT uploaded FROM torrent_samples WHERE instance_id=? AND infohash=? AND bucket=?",
-            (ref.instance, ref.hash, last_bucket),
-            default=0,
-        )
-        if last < first:
+        first, last = samples[0], samples[-1]
+        if last.uploaded < first.uploaded:
             # Counters reset, e.g. after a recheck. Reading that as progress
             # would invent an enormous upload rate.
             return 0.0
-        return (last - first) / (last_bucket - first_bucket)
+        return (last.uploaded - first.uploaded) / (last.bucket - first.bucket)
 
     # ── Rollups ──────────────────────────────────────────────────────────
 
@@ -169,7 +202,8 @@ class HistoryQueries(StoreBase):
                 f"""INSERT INTO torrent_daily (instance_id, infohash, day, uploaded, downloaded)
                    SELECT instance_id, infohash, ?, {uploaded}, {downloaded} FROM torrents t WHERE 1
                    ON CONFLICT(instance_id, infohash, day) DO UPDATE SET
-                       uploaded=excluded.uploaded, downloaded=excluded.downloaded""",
+                       uploaded=excluded.uploaded, downloaded=excluded.downloaded
+                   WHERE uploaded != excluded.uploaded OR downloaded != excluded.downloaded""",
                 ((hour // 86400) * 86400,),
             )
             for scope, column in (("instance", "instance_id"), ("tracker", "tracker_id")):
@@ -316,17 +350,24 @@ class HistoryQueries(StoreBase):
         """
         out: dict[str, int] = {}
         current = now()
-        for table, column, cutoff in (
-            ("torrent_samples", "bucket", current - retain_samples),
-            ("rollup_hourly", "hour", current - retain_rollups),
-            ("torrent_daily", "day", current - retain_rollups),
-            ("audit_log", "at", current - retain_audit),
-            ("sessions", "expires_at", current),
+        for table, expired, cutoff in (
+            # All but the last point before the window: it holds until the next.
+            (
+                "torrent_samples",
+                """bucket < ?1 AND bucket < (
+                       SELECT MAX(bucket) FROM torrent_samples later
+                       WHERE later.instance_id = torrent_samples.instance_id
+                         AND later.infohash = torrent_samples.infohash
+                         AND later.bucket <= ?1)""",
+                current - retain_samples,
+            ),
+            ("rollup_hourly", "hour < ?1", current - retain_rollups),
+            ("torrent_daily", "day < ?1", current - retain_rollups),
+            ("audit_log", "at < ?1", current - retain_audit),
+            ("sessions", "expires_at < ?1", current),
         ):
             try:
-                out[table] = await self.execute(
-                    f"DELETE FROM {table} WHERE {column} < ?", (cutoff,)
-                )
+                out[table] = await self.execute(f"DELETE FROM {table} WHERE {expired}", (cutoff,))
             except Exception as err:
                 raise StoreError(f"pruning {table}: {err}") from err
 
@@ -353,8 +394,8 @@ class HistoryQueries(StoreBase):
                    SELECT 1 FROM torrents t
                    WHERE t.instance_id = torrent_samples.instance_id
                      AND t.infohash = torrent_samples.infohash)
-               AND bucket < ?""",
-            (current - retain_audit,),
+               AND bucket < ? AND infohash != ?""",
+            (current - retain_audit, EVERY_TORRENT),
         )
 
         for pragma in ("PRAGMA incremental_vacuum", "PRAGMA optimize"):

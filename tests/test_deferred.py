@@ -887,8 +887,8 @@ async def test_a_killed_process_loses_only_live_columns(tmp_path: Path) -> None:
 
 
 class EagerStore(Store):
-    """Writes every row as it comes: what this store did before it held
-    anything."""
+    """Writes every row and every sample as they come: what this store did
+    before it held anything."""
 
     async def upsert_torrents(self, instance_id: int, torrents: list[Torrent]) -> None:
         if not torrents:
@@ -916,6 +916,16 @@ class EagerStore(Store):
             ],
         )
         self.bump_revision()
+
+    async def write_samples(self, instance_id: int, torrents: list[Torrent]) -> None:
+        bucket = int(poller_module.time.time()) // SAMPLE_BUCKET * SAMPLE_BUCKET
+        await self.execute_many(
+            "INSERT OR REPLACE INTO torrent_samples VALUES (?,?,?,?,?,?,?)",
+            [
+                (instance_id, t.hash, bucket, t.uploaded, t.downloaded, t.ratio, t.up_speed)
+                for t in torrents
+            ],
+        )
 
 
 class Side:
@@ -1033,6 +1043,9 @@ async def test_a_day_reads_the_same_as_when_everything_was_written_at_once(
 ) -> None:
     held, eager = sides
     pages = [await listen(side.hub) for side in sides]
+    away = held.fake.hashes[-2]
+    taken: list[dict[str, Any]] = []
+    back_at = 60_240  # in a bucket sampled without it
 
     compared = 0
     step = 120
@@ -1042,6 +1055,14 @@ async def test_a_day_reads_the_same_as_when_everything_was_written_at_once(
             if elapsed == 40_080:
                 # Gone from the instance, with a full resync to notice it.
                 del side.fake.torrents[side.fake.hashes.pop()]
+                side.worker.view.reset()
+            if elapsed == 43_200:
+                side.fake.hashes.remove(away)
+                taken.append(side.fake.torrents.pop(away))
+                side.worker.view.reset()
+            if elapsed == back_at:
+                side.fake.hashes.append(away)
+                side.fake.torrents[away] = taken.pop(0)
                 side.worker.view.reset()
             await side.worker.poll()
             await side.worker._handle_success()
@@ -1071,11 +1092,15 @@ async def test_a_day_reads_the_same_as_when_everything_was_written_at_once(
 
     for h in held.fake.hashes:
         ref = TorrentRef(instance=1, hash=h)
-        history = [await side.store.samples(ref, 0) for side in sides]
+        # Of the time before a torrent came back, only the points stored.
+        since = back_at - SAMPLE_BUCKET if h == away else 0
+        history = [await side.store.samples(ref, disk_writes.START + since) for side in sides]
         assert history[0] == history[1]
-        assert len(history[0]) == 86400 // SAMPLE_BUCKET + 1
+        assert len(history[0]) == (86400 - since) // SAMPLE_BUCKET + (h != away)
         ago = [await side.store.recent_upload_rate(ref, 6 * 3600) for side in sides]
         assert ago[0] == ago[1]
+    counted = "SELECT COUNT(*) FROM torrent_samples"
+    assert on_disk(held.store, counted)[0][0] < on_disk(eager.store, counted)[0][0]
 
     # And once written, the two files hold the same tables.
     for side, page in zip(sides, pages, strict=True):
@@ -1088,7 +1113,6 @@ async def test_a_day_reads_the_same_as_when_everything_was_written_at_once(
             " state, state_group, progress, risk, risk_reason, tracker_id, stale",
         ),
         ("torrent_daily", "*"),
-        ("torrent_samples", "*"),
         ("torrent_trackers", "infohash, url, host, status, msg"),
         ("rollup_hourly", "*"),
         ("torrents_fts", "rowid, name"),
@@ -1176,12 +1200,12 @@ async def test_an_idle_hour_writes_little(tmp_path: Path) -> None:
     """The regression this file exists for, measured in pages.
 
     Writing everything at once took 290 MB for this hour, and it now takes
-    4. The simulation is seeded: the margin is for changes elsewhere.
+    less than 2. The simulation is seeded: the margin is for changes elsewhere.
     """
     args = disk_writes.parse_args(["--torrents", "300", "--days", "0", "--hours", "1"])
     result = await disk_writes.simulate(args, tmp_path / "tm.db")
     by_table = result.meter.bytes_by(lambda source, page: result.names.get(page, ""))
-    assert result.mb_per_hour < 8, json.dumps(by_table, indent=1)
+    assert result.mb_per_hour < 4, json.dumps(by_table, indent=1)
     assert not [name for name in by_table if name.startswith("torrents_fts")]
 
 

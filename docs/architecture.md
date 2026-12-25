@@ -160,6 +160,14 @@ while release names are parsed; `tm serve` lowers it to 0.1 ms for the whole pro
 What is held for an instance or a torrent that another process removes goes with it, even
 if a new instance was given the same id since. Memory is one small entry per torrent.
 
+### History points
+
+A torrent's history point is stored only if it differs from its last one. Most torrents
+transfer nothing most of the time, and each point is on a disk page of its own. One more
+row per bucket, under an empty infohash, says that the instance was sampled then.
+`Store.samples` reads both and gives a point for every bucket since the torrent was last
+added, so nobody else has to know.
+
 ## The write path
 
 `internal/action` is the only way state changes reach an instance.

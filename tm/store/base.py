@@ -160,6 +160,9 @@ class StoreBase:
         self._live: dict[int, dict[str, Any]] = {}
         self._trackers_read: dict[tuple[int, str], int] = {}
         self._clocks_written = monotonic()
+        #: The last history point of each torrent, by instance: a new one is
+        #: stored only if it differs.
+        self._sampled: dict[int, dict[str, tuple[Any, ...]]] = {}
         #: When each instance was created, to tell one from the next that
         #: SQLite gives the same id.
         self._instances_created: dict[int, int] = {}
