@@ -58,6 +58,7 @@ tm/torrentfile/     bencode decode/encode and .torrent rewriting
 tm/web/             frontend sources, shipped as package data
 tm/migrations/      numbered SQL, shipped as package data
 tools/jscheck.py    frontend parse check
+tools/disk_writes.py  what polling costs: disk writes by table and cause, processor, memory
 docs/               this documentation
 tests/              the test suite
 ```
@@ -113,6 +114,10 @@ is what the contract is.
 - Path validation — `allowed_paths` against `../` traversal, and `/data2` not passing a
   `/data` prefix.
 - Concurrent writers — `serve` polling while `tm torrent action` runs.
+
+**What polling costs** is measured by `python -m tools.disk_writes`: a simulated hour
+against a synthetic instance, with the bytes SQLite writes per table and per cause, the
+processor time and the memory. Run it before and after a change to anything the poller does.
 
 **Contract tests** (`tests/test_api_contract.py`) read the field names out of the
 frontend source and assert the API supplies them. The frontend is unchanged from the Go
