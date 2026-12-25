@@ -27,7 +27,7 @@ CREATE TABLE instances (
   username        TEXT    NOT NULL,
   password_enc    BLOB    NOT NULL,          -- see configuration.md § Secrets
   enabled         INTEGER NOT NULL DEFAULT 1,
-  poll_interval_s INTEGER NOT NULL DEFAULT 3,
+  poll_interval_s INTEGER NOT NULL DEFAULT 0,  -- 0 follows poll.interval
   allowed_paths   TEXT    NOT NULL DEFAULT '[]',  -- JSON array of save-path prefixes
   tls_skip_verify INTEGER NOT NULL DEFAULT 0,
   -- runtime status, updated by the poller

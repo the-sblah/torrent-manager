@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from tm import action as tm_action
 from tm import auth as tm_auth
@@ -276,7 +276,7 @@ class InstanceBody(Body):
     username: str = ""
     password: str = ""
     enabled: bool = True
-    poll_interval: int = 0
+    poll_interval: int = Field(default=0, ge=0)
     allowed_paths: list[str] = []
     tls_skip_verify: bool = False
 

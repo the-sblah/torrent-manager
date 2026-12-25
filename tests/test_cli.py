@@ -97,6 +97,22 @@ def test_instance_lifecycle(workspace) -> None:
     assert "(no rows)" in tm(workspace, "instance", "list").stdout
 
 
+def test_an_instance_poll_interval(workspace) -> None:
+    def interval() -> int:
+        listed = tm(workspace, "-o", "json", "instance", "list").stdout
+        return json.loads(listed)[0]["poll_interval"]
+
+    tm(workspace, "init")
+    tm(workspace, "instance", "add", "--name", "box", "--url", "http://b.test")
+    assert interval() == 0
+    assert tm(workspace, "instance", "edit", "box", "--poll-interval", "30").exit_code == 0
+    assert interval() == 30
+    tm(workspace, "instance", "edit", "box", "--name", "renamed")
+    assert interval() == 30
+    assert tm(workspace, "instance", "edit", "1", "--poll-interval", "-5").exit_code != 0
+    assert interval() == 30
+
+
 def test_a_duplicate_instance_name_is_a_usage_error(workspace) -> None:
     tm(workspace, "migrate")
     tm(workspace, "instance", "add", "--name", "dupe", "--url", "http://a.test")
