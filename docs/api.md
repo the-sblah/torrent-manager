@@ -522,9 +522,9 @@ data: {"reason":"revision_gap"}
 | `ping` | Comment-only keepalive every 20s, to defeat idle proxy timeouts. |
 
 The hub keeps a bounded ring buffer of recent deltas: `server.sse_backlog` of them, and at
-most 5,000 changed torrents in all, since a delta grows with the poll interval. A reconnect
-whose `Last-Event-ID` predates the buffer gets a `resync` rather than a silently incomplete
-stream. Deltas are
+most 5,000 changed torrents in all, since a delta grows with the poll interval. It keeps
+none once no page has been open for a minute. A reconnect whose `Last-Event-ID` predates
+the buffer gets a `resync` rather than a silently incomplete stream. Deltas are
 coalesced per connection at a configurable minimum interval (default 500ms) so a burst on
 a busy instance cannot flood a slow client, and a client whose send buffer fills is
 dropped with a `resync` on its next connect.

@@ -94,7 +94,8 @@ One asyncio task per instance, all supervised by the poller pool. Each iteration
    [What waits before it is written](#what-waits-before-it-is-written).
 5. Read the changed rows back, enriched, and emit the delta to the SSE hub. The hub only
    forwards; it never queries. The store has the delta first, so a page that fetches and a
-   page that listens agree.
+   page that listens agree. With no page open for a minute this step is skipped, and one
+   that comes back later gets a `resync`.
 6. Periodically (default every 60s, independent of the fast loop) fetch per-torrent
    tracker lists for torrents whose tracker attribution is unknown, and write history
    samples.

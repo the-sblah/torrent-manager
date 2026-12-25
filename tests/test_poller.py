@@ -572,6 +572,32 @@ async def test_a_published_change_says_which_row_moved(polling: Poller, fake: Fa
     await page.aclose()
 
 
+async def test_nothing_is_read_back_for_nobody(
+    polling: Poller, fake: FakeQbit, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Most polls happen with no page open. One opened since, or that comes
+    back after a while, is not left with what it had."""
+    worker = await worker_for(polling)
+    monkeypatch.setattr("tm.sse.LINGER", 0.0)
+
+    async def read_back(*_: object) -> list[Torrent]:
+        raise AssertionError("for whom?")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(polling.store, "torrents_by_hashes", read_back)
+        seen = polling.store.revision
+        await worker.poll()
+    back = polling.hub.stream(Filter(), seen)
+    async with asyncio.timeout(2):
+        await anext(back)
+        assert "event: resync" in await anext(back)
+        fake.torrents["aaaa1111"]["uploaded"] = 99
+        worker.view.reset()
+        await worker.poll()
+        assert '"uploaded":99' in await anext(back)
+    await back.aclose()
+
+
 # ── How often ────────────────────────────────────────────────────────────
 
 

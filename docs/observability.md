@@ -117,7 +117,7 @@ tm_action_duration_seconds{action}                                 histogram
 tm_http_requests_total{route,method,status}                        counter
 tm_http_request_duration_seconds{route,method}                     histogram
 tm_sse_clients                                                     gauge
-tm_sse_events_total{event}                                         counter
+tm_sse_events_total{event}                                         counter  torrents: only while a page is open
 tm_sse_dropped_clients_total                                       counter
 tm_auth_failures_total                                             counter
 ```

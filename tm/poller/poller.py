@@ -281,6 +281,10 @@ class _Worker:
         if removed:
             await self.poller.store.delete_torrents(self.instance.id, removed)
 
+        if not self.poller.hub.listening:
+            self.poller.hub.skip_delta(self.poller.store.revision)
+            return
+
         # Read back the enriched rows: tracker attribution, risk and
         # cross-seed counts live only in the database, and subscribers
         # filter on them.

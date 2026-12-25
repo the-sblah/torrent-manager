@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import time
 from collections import deque
 from collections.abc import AsyncIterator
 from contextlib import suppress
@@ -75,6 +77,9 @@ DEFAULT_BACKLOG = 20
 #: carries everything that moved in one poll, thousands of rows when polls are
 #: far apart, so their number alone bounds nothing.
 MAX_BUFFERED_CHANGES = 5_000
+#: How long deltas are still kept once the last client has left, in seconds.
+#: It may only have lost its connection, and be back for what it missed.
+LINGER = 60.0
 #: Minimum gap between flushes to one client, so a burst on a busy instance
 #: cannot flood a slow browser.
 DEFAULT_COALESCE = 0.5
@@ -201,14 +206,29 @@ class Hub:
         self._buffered = 0
         # The store's revision when this process started. Anything below it
         # was issued by a previous process, whose deltas are gone.
+        # So are those of this one that :meth:`skip_delta` was told of.
         self._start_revision = start_revision
+        self._last_left = -math.inf
         self._shutting_down = False
 
     @property
     def client_count(self) -> int:
         return len(self._clients)
 
+    @property
+    def listening(self) -> bool:
+        """Whether a delta could still reach somebody. Publishing one takes
+        a full row per torrent from the database, for nothing otherwise."""
+        return bool(self._clients) or time.monotonic() - self._last_left < LINGER
+
     # ── Publishing ───────────────────────────────────────────────────────
+
+    def skip_delta(self, revision: int) -> None:
+        """Note a change that was not published, because nobody listens. A
+        client that comes back from before it is told to resync."""
+        self._ring.clear()
+        self._buffered = 0
+        self._start_revision = revision
 
     def publish_delta(
         self, revision: int, changes: list[Change], removed: list[TorrentRef]
@@ -297,6 +317,7 @@ class Hub:
         finally:
             client.closed = True
             self._clients.discard(client)
+            self._last_left = time.monotonic()
             metrics.sse_clients.set(len(self._clients))
 
     def _replayable(self, last_id: int) -> bool:

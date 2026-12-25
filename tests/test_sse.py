@@ -199,6 +199,38 @@ async def test_a_current_id_on_an_idle_hub_does_not_resync() -> None:
     await gen.aclose()
 
 
+async def test_a_client_that_left_is_listened_for_a_while(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hub = Hub()
+    assert not hub.listening
+    gen = hub.stream(Filter())
+    await first(gen)
+    assert hub.listening
+    await gen.aclose()
+    assert hub.listening  # its connection may just have dropped
+    monkeypatch.setattr("tm.sse.LINGER", 0.0)
+    assert not hub.listening
+
+
+async def test_a_skipped_delta_is_a_gap_for_whoever_was_there_before() -> None:
+    hub = Hub(coalesce=0.05, start_revision=1000)
+    hub.publish_delta(1001, [change(1, "a")], [])
+    hub.skip_delta(1002)
+    assert not hub._ring  # of no use to anybody now
+    gen = hub.stream(Filter(), 1001)
+    await first(gen)
+    assert EVENT_RESYNC in await first(gen)
+    await gen.aclose()
+
+    # Whoever fetched the list since is up to date.
+    gen = hub.stream(Filter(), 1002)
+    await first(gen)
+    with pytest.raises(TimeoutError):
+        await asyncio.wait_for(gen.__anext__(), 0.2)
+    await gen.aclose()
+
+
 # ── Backpressure ─────────────────────────────────────────────────────────
 
 
