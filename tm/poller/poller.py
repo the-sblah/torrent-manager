@@ -54,6 +54,9 @@ HURRY_INTERVAL = 2.0
 #: The settings of an instance that change how it is polled, or how often.
 _SETTINGS = attrgetter("base_url", "username", "password", "tls_skip_verify", "poll_interval")
 
+#: How often what the store holds in memory is written.
+PERSIST_INTERVAL = 300.0
+
 
 def to_model(view_torrent: ViewTorrent) -> Torrent:
     return Torrent(
@@ -287,9 +290,10 @@ class _Worker:
     async def _apply_changes(self, changed: dict[str, dict[str, Any]], removed: list[str]) -> None:
         """Write a sync delta to the store and publish it.
 
-        The store is written first: the SSE hub only ever forwards what is
-        already durable, so a reconnecting client and a live one see the
-        same thing.
+        The store has it first: the SSE hub only ever forwards what a query
+        would already answer, so a reconnecting client and a live one see
+        the same thing. What decides something is on disk by then; see
+        :mod:`tm.store.deferred` for what may still be in memory.
         """
         if not changed and not removed:
             return
@@ -398,6 +402,7 @@ class Poller:
         self._log = tm_logging.get("poller")
         self._workers: dict[int, tuple[_Worker, asyncio.Task[None]]] = {}
         self._reload = asyncio.Event()
+        self._last_persist = time.monotonic()
 
     def reload(self) -> None:
         """Reconcile now rather than at the next tick.
@@ -417,6 +422,7 @@ class Poller:
         try:
             while True:
                 await self._reconcile()
+                await self._persist_due()
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self._reload.wait(), timeout=RECONCILE_INTERVAL)
                 self._reload.clear()
@@ -424,11 +430,25 @@ class Poller:
             await self._stop_all()
             raise
 
+    async def _persist_due(self) -> None:
+        """Have the store write what it holds, every few minutes.
+
+        Here rather than in the workers: an instance that stops answering
+        must not keep the others' readings, or its own last ones, in memory.
+        """
+        if time.monotonic() - self._last_persist < PERSIST_INTERVAL:
+            return
+        self._last_persist = time.monotonic()
+        try:
+            await self.store.persist()
+        except Exception as err:
+            self._log.warning("writing held data", error=str(err))
+
     async def _reconcile(self) -> None:
         """Start workers for new instances, stop them for removed or
         disabled ones, and leave the rest alone."""
         try:
-            instances = await self.store.list_instances()
+            instances = await self.store.list_instances(totals=False)
         except Exception as err:
             self._log.error("listing instances", error=str(err))
             return
@@ -441,11 +461,14 @@ class Poller:
         for instance_id in list(self._workers):
             worker, task = self._workers[instance_id]
             instance = want.get(instance_id)
-            if instance is None:
+            replaced = instance is not None and instance.created_at != worker.instance.created_at
+            if instance is None or replaced:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
                 del self._workers[instance_id]
+                if replaced:
+                    self.store.forget_held(instance_id)
                 continue
             worker.update(instance)
 

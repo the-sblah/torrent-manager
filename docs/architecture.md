@@ -89,9 +89,12 @@ One asyncio task per instance, all supervised by the poller pool. Each iteration
    its buffer). Using this instead of `/torrents/info` is what makes a 10k-torrent
    instance cheap to watch at a 3-second cadence.
 3. Normalise the delta into `model.TorrentDelta` — added, changed-fields, removed.
-4. Apply to the store in one transaction: upsert changed torrents, soft-delete removed
-   ones, refresh instance totals.
-5. Emit the delta to the SSE hub. The hub only forwards; it never queries.
+4. Apply to the store: upsert changed torrents, soft-delete removed ones, refresh
+   instance totals. Most rows moved only by a counter and are not written yet; see
+   [What waits before it is written](#what-waits-before-it-is-written).
+5. Read the changed rows back, enriched, and emit the delta to the SSE hub. The hub only
+   forwards; it never queries. The store has the delta first, so a page that fetches and a
+   page that listens agree.
 6. Periodically (default every 60s, independent of the fast loop) fetch per-torrent
    tracker lists for torrents whose tracker attribution is unknown, and write history
    samples.
@@ -123,6 +126,40 @@ Two more real-world shapes the client has to accept:
 - **`Ok.` is not guaranteed.** With bypassed authentication there is no `SID` cookie and
   no body at all. The session is still live, and a later `403` re-authenticates as usual.
 
+### What waits before it is written
+
+SQLite writes whole pages, to the log and then to the database. Each delta has a good part
+of the seeding torrents, only because their seeding time moved, so writing it in full
+rewrote most pages of the table at every poll. `tm/store/deferred.py` holds the *live
+columns* of `torrents` in memory and writes them at two paces:
+
+| Held in memory | Written |
+| --- | --- |
+| What a transfer moves: speeds, uploaded, downloaded, ratio, progress, the exact state | every 5 min |
+| The clocks: ETA and seeding time, and when a torrent's announces were last read | every hour |
+
+A normal stop writes everything. A killed process loses nothing for good: the next poll
+reads it again from the instance.
+
+**What decides something does not wait.** It is in the database before it is published: a
+torrent that comes, goes, completes or enters another state group, its name, category,
+tags and paths, its risk. Its first byte, and an upload or a seeding time that falls, are
+written at once too: another process must not go on reading that nothing is owed. The ratio
+it reads may still be five minutes old.
+
+Only the disk is behind, not the readers. The store lays the live columns it holds over the
+rows it reads, and SQL that sums, sorts or filters on one calls `live()`, a function each
+connection has; build it with `live_sql()`. **A query that reads one of those columns any
+other way gets a value up to an hour old.** Another process, such as the CLI, sees what was
+last written.
+
+`live()` runs in Python for each row, and needs the interpreter for it. A thread that
+computes gives that up every 5 ms by default, which would make a sort wait 5 ms per torrent
+while release names are parsed; `tm serve` lowers it to 0.1 ms for the whole process.
+
+What is held for an instance or a torrent that another process removes goes with it, even
+if a new instance was given the same id since. Memory is one small entry per torrent.
+
 ## The write path
 
 `internal/action` is the only way state changes reach an instance.
@@ -152,6 +189,7 @@ release) fetches the `.torrent` server-side before forwarding it. See
 | State | Owner | Access by others |
 | --- | --- | --- |
 | A row in `torrents` | the instance's poller | read-only via store queries |
+| Live columns not yet written | `store` | through its reads; written by the poller's supervisor |
 | `rid` / session cookie | the instance's qbit client | not shared |
 | SSE client set | the hub | via channel send only |
 | SQLite connection | `store` | pooled; writes serialised by WAL + a single writer conn |

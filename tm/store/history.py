@@ -7,6 +7,7 @@ from typing import Any
 
 from tm.models import Sample, Torrent, TorrentRef
 from tm.store.base import StoreBase, StoreError, now
+from tm.store.deferred import live_sql
 
 __all__ = ["SAMPLE_BUCKET", "HistoryQueries", "RollupPoint", "Stats"]
 
@@ -161,11 +162,12 @@ class HistoryQueries(StoreBase):
     async def write_rollups(self) -> None:
         """Fold current totals into the hourly rollup tables, and each
         torrent's counters into today's daily reading."""
+        uploaded, downloaded = live_sql("uploaded"), live_sql("downloaded")
         hour = (now() // 3600) * 3600
         async with self.transaction() as conn:
             await conn.execute(
-                """INSERT INTO torrent_daily (instance_id, infohash, day, uploaded, downloaded)
-                   SELECT instance_id, infohash, ?, uploaded, downloaded FROM torrents WHERE 1
+                f"""INSERT INTO torrent_daily (instance_id, infohash, day, uploaded, downloaded)
+                   SELECT instance_id, infohash, ?, {uploaded}, {downloaded} FROM torrents t WHERE 1
                    ON CONFLICT(instance_id, infohash, day) DO UPDATE SET
                        uploaded=excluded.uploaded, downloaded=excluded.downloaded""",
                 ((hour // 86400) * 86400,),
@@ -177,8 +179,8 @@ class HistoryQueries(StoreBase):
                     f"""INSERT INTO rollup_hourly
                             (scope, scope_id, hour, torrents, size, uploaded, downloaded)
                         SELECT '{scope}', {column}, ?, COUNT(*), COALESCE(SUM(size),0),
-                               COALESCE(SUM(uploaded),0), COALESCE(SUM(downloaded),0)
-                        FROM torrents WHERE {column} IS NOT NULL GROUP BY {column}
+                               COALESCE(SUM({uploaded}),0), COALESCE(SUM({downloaded}),0)
+                        FROM torrents t WHERE {column} IS NOT NULL GROUP BY {column}
                         ON CONFLICT(scope, scope_id, hour) DO UPDATE SET
                             torrents=excluded.torrents, size=excluded.size,
                             uploaded=excluded.uploaded, downloaded=excluded.downloaded""",
@@ -234,13 +236,15 @@ class HistoryQueries(StoreBase):
         out = Stats(revision=self.revision)
 
         row = await self.fetch_one(
-            """SELECT COUNT(*), COALESCE(SUM(size),0), COALESCE(SUM(uploaded),0),
-                      COALESCE(SUM(downloaded),0), COALESCE(SUM(up_speed),0),
-                      COALESCE(SUM(dl_speed),0),
+            f"""SELECT COUNT(*), COALESCE(SUM(size),0),
+                      COALESCE(SUM({live_sql("uploaded")}),0),
+                      COALESCE(SUM({live_sql("downloaded")}),0),
+                      COALESCE(SUM({live_sql("up_speed")}),0),
+                      COALESCE(SUM({live_sql("dl_speed")}),0),
                       COALESCE(SUM(CASE WHEN unregistered THEN 1 ELSE 0 END),0),
                       COALESCE(SUM(CASE WHEN stale THEN 1 ELSE 0 END),0),
                       COALESCE(SUM(CASE WHEN public_trackers THEN 1 ELSE 0 END),0)
-               FROM torrents"""
+               FROM torrents t"""
         )
         if row is not None:
             (

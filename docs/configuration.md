@@ -164,8 +164,9 @@ applies without a restart, at once from the settings and within 15 s from the CL
 
 It sets how old what you see may be: speeds, progress, and changes made outside tm. The
 result of an action shows within seconds anyway, because it has the instance polled at
-once. A longer interval spares the CPU, the instance and the disk. Keep it at five
-minutes or less, or the history charts miss points.
+once. A longer interval spares the instance and some CPU, not the disk: what a poll finds
+is written at the same pace whatever the interval. Keep it at five minutes or less, or the
+history charts miss points.
 
 ## Secrets
 

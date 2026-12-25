@@ -288,8 +288,8 @@ def meter_commits(store: Store, meter: WalMeter, own: Stopwatch) -> None:
     plain = store.transaction
 
     @asynccontextmanager
-    async def metered() -> AsyncIterator[Any]:
-        async with plain() as conn:
+    async def metered(*args: Any) -> AsyncIterator[Any]:
+        async with plain(*args) as conn:
             yield conn
         with own.running():
             meter.scan()

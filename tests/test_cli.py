@@ -8,13 +8,14 @@ diagnostics to stderr, which is what makes `-o json | jq` work.
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 from typer.testing import CliRunner
 
 from tm.cli import EXIT_CONFIG, EXIT_WARNINGS, _register_subcommands, app
 from tm.cli.output import format_bytes, format_duration, render, short_hash, truncate
-from tm.cli.serve import AnnouncingServer
+from tm.cli.serve import SWITCH_INTERVAL, AnnouncingServer
 from tm.poller import Poller
 
 _register_subcommands()
@@ -341,6 +342,8 @@ def test_what_serve_connects(workspace, monkeypatch) -> None:
     asked: list[int | str] = []
     monkeypatch.setattr(Poller, "hurry", lambda poller, instance_id: asked.append(instance_id))
     monkeypatch.setattr(Poller, "reload", lambda poller: asked.append("reload"))
+    intervals: list[float] = []
+    monkeypatch.setattr(sys, "setswitchinterval", intervals.append)
 
     async def serve(server: AnnouncingServer, sockets: object = None) -> None:
         deps = server.config.app.state.deps
@@ -353,6 +356,7 @@ def test_what_serve_connects(workspace, monkeypatch) -> None:
     monkeypatch.setattr(AnnouncingServer, "serve", serve)
     assert tm(workspace, "serve").exit_code == 0
     assert asked == [7, "reload"]
+    assert intervals == [SWITCH_INTERVAL]
 
 
 # ── Output helpers ───────────────────────────────────────────────────────

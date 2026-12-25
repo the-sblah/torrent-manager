@@ -114,10 +114,13 @@ is what the contract is.
 - Path validation — `allowed_paths` against `../` traversal, and `/data2` not passing a
   `/data` prefix.
 - Concurrent writers — `serve` polling while `tm torrent action` runs.
+- What the store holds in memory — `tests/test_deferred.py` runs a day next to a store
+  that writes everything at once, and every page must read the same.
 
 **What polling costs** is measured by `python -m tools.disk_writes`: a simulated hour
 against a synthetic instance, with the bytes SQLite writes per table and per cause, the
 processor time and the memory. Run it before and after a change to anything the poller does.
+A small version of it is a test.
 
 **Contract tests** (`tests/test_api_contract.py`) read the field names out of the
 frontend source and assert the API supplies them. The frontend is unchanged from the Go

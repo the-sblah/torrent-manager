@@ -4,28 +4,34 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
+from itertools import batched
 from typing import Any
 
 from tm.models import Torrent, TorrentRef, TrackerRef, state_group
 from tm.store.base import NotFoundError, StoreBase, now, placeholders, split_tags
+from tm.store.deferred import live_sql
 from tm.store.filter import Cursor, Filter, decode_cursor, encode_cursor
 
 __all__ = ["TorrentPage", "TorrentQueries"]
 
 #: The read shape: every column the API returns, plus the tracker join.
 #: cross_seed_count is filled separately, per page.
-TORRENT_SELECT = """
+TORRENT_COLUMNS = """
     SELECT t.instance_id, i.name, t.infohash, t.infohash_v2, t.name, t.size, t.progress,
            t.state, t.state_group, t.dl_speed, t.up_speed, t.downloaded, t.uploaded,
            t.ratio, t.eta_s, t.added_on, t.completion_on, t.seeding_time_s, t.category,
            t.tags, t.save_path, t.tracker_msg, t.unregistered, t.risk, t.risk_reason,
            t.stale, COALESCE(k.slug,''), COALESCE(k.name,''), COALESCE(n.body,''),
-           COALESCE(ct.layout_key,''), t.public_trackers
+           COALESCE(ct.layout_key,''), t.public_trackers"""
+
+_TORRENT_JOINS = """
     FROM torrents t
     JOIN instances i ON i.id = t.instance_id
     LEFT JOIN trackers k ON k.id = t.tracker_id
     LEFT JOIN notes n ON n.instance_id = t.instance_id AND n.infohash = t.infohash
     LEFT JOIN torrent_content ct ON ct.infohash = t.infohash"""
+
+TORRENT_SELECT = TORRENT_COLUMNS + _TORRENT_JOINS
 
 #: The same joins with no columns, for COUNT. It has to carry every join the
 #: filter can reference or a tracker/content predicate would fail to parse.
@@ -34,6 +40,63 @@ TORRENT_FROM = """
     JOIN instances i ON i.id = t.instance_id
     LEFT JOIN trackers k ON k.id = t.tracker_id
     LEFT JOIN torrent_content ct ON ct.infohash = t.infohash"""
+
+
+#: Torrents per statement batch, so a full update of a large instance does
+#: not build every row at once.
+CHUNK = 500
+
+_UPSERT = """
+    INSERT INTO torrents (instance_id, infohash, infohash_v2, name, size, progress,
+        state, state_group, dl_speed, up_speed, downloaded, uploaded, ratio, eta_s,
+        added_on, completion_on, seeding_time_s, category, tags, save_path,
+        first_seen_at, updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(instance_id, infohash) DO UPDATE SET
+        progress=excluded.progress, state=excluded.state,
+        state_group=excluded.state_group, dl_speed=excluded.dl_speed,
+        up_speed=excluded.up_speed, downloaded=excluded.downloaded,
+        uploaded=excluded.uploaded, ratio=excluded.ratio, eta_s=excluded.eta_s,
+        completion_on=excluded.completion_on,
+        seeding_time_s=excluded.seeding_time_s, category=excluded.category,
+        tags=excluded.tags, save_path=excluded.save_path, stale=0,
+        updated_at=excluded.updated_at"""
+
+#: Apart from the rest because SQLite rewrites the index of every column an
+#: UPDATE names, and runs the search trigger, even for an unchanged value.
+_UPDATE_IDENTITY = """
+    UPDATE torrents SET infohash_v2 = ?3, name = ?4, size = ?5, added_on = ?6, updated_at = ?7
+    WHERE instance_id = ?1 AND infohash = ?2
+      AND (infohash_v2 != ?3 OR name != ?4 OR size != ?5 OR added_on != ?6)"""
+
+
+def _row(instance_id: int, t: Torrent) -> tuple[Any, ...]:
+    """A torrent as :data:`_UPSERT` takes it."""
+    timestamp = now()
+    return (
+        instance_id,
+        t.hash,
+        t.hash_v2,
+        t.name,
+        t.size,
+        t.progress,
+        t.state,
+        state_group(t.state),
+        t.dl_speed,
+        t.up_speed,
+        t.downloaded,
+        t.uploaded,
+        t.ratio,
+        t.eta,
+        t.added_on,
+        t.completion_on,
+        t.seeding_time,
+        t.category,
+        ",".join(t.tags),
+        t.save_path,
+        timestamp,
+        timestamp,
+    )
 
 
 def scan_torrent(row: sqlite3.Row) -> Torrent:
@@ -94,66 +157,36 @@ class TorrentQueries(StoreBase):
         The poller sends complete objects: it already holds the instance's
         full view in order to apply qBittorrent's partial sync deltas, so
         the store never has to read-modify-write.
+
+        Most reports only say that a clock moved, or a transfer. Those are
+        held in memory for a while and nothing is written now; see
+        :mod:`tm.store.deferred`.
         """
         if not torrents:
             return
-        timestamp = now()
-        rows = [
-            (
-                instance_id,
-                t.hash,
-                t.hash_v2,
-                t.name,
-                t.size,
-                t.progress,
-                t.state,
-                state_group(t.state),
-                t.dl_speed,
-                t.up_speed,
-                t.downloaded,
-                t.uploaded,
-                t.ratio,
-                t.eta,
-                t.added_on,
-                t.completion_on,
-                t.seeding_time,
-                t.category,
-                ",".join(t.tags),
-                t.save_path,
-                timestamp,
-                timestamp,
-            )
-            for t in torrents
-        ]
-        await self.execute_many(
-            """
-            INSERT INTO torrents (instance_id, infohash, infohash_v2, name, size, progress,
-                state, state_group, dl_speed, up_speed, downloaded, uploaded, ratio, eta_s,
-                added_on, completion_on, seeding_time_s, category, tags, save_path,
-                first_seen_at, updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(instance_id, infohash) DO UPDATE SET
-                infohash_v2=excluded.infohash_v2, name=excluded.name, size=excluded.size,
-                progress=excluded.progress, state=excluded.state,
-                state_group=excluded.state_group, dl_speed=excluded.dl_speed,
-                up_speed=excluded.up_speed, downloaded=excluded.downloaded,
-                uploaded=excluded.uploaded, ratio=excluded.ratio, eta_s=excluded.eta_s,
-                added_on=excluded.added_on, completion_on=excluded.completion_on,
-                seeding_time_s=excluded.seeding_time_s, category=excluded.category,
-                tags=excluded.tags, save_path=excluded.save_path, stale=0,
-                updated_at=excluded.updated_at""",
-            rows,
-        )
+        urgent = self._hold_live(instance_id, torrents)
+        if urgent:
+            async with self.transaction(lambda: self._hold_written(instance_id, urgent)) as conn:
+                for chunk in batched(urgent, CHUNK):
+                    await conn.executemany(_UPSERT, [_row(instance_id, t) for t in chunk])
+                    await conn.executemany(
+                        _UPDATE_IDENTITY,
+                        [
+                            (instance_id, t.hash, t.hash_v2, t.name, t.size, t.added_on, now())
+                            for t in chunk
+                        ],
+                    )
         self.bump_revision()
 
     async def delete_torrents(self, instance_id: int, hashes: list[str]) -> None:
         """Remove mirrored rows that vanished from an instance."""
         if not hashes:
             return
-        await self.execute(
-            f"DELETE FROM torrents WHERE instance_id = ? AND infohash IN ({placeholders(len(hashes))})",
-            [instance_id, *hashes],
-        )
+        async with self.transaction(lambda: self._drop_held(instance_id, hashes)) as conn:
+            await conn.execute(
+                f"DELETE FROM torrents WHERE instance_id = ? AND infohash IN ({placeholders(len(hashes))})",
+                [instance_id, *hashes],
+            )
         self.bump_revision()
 
     async def instance_hashes(self, instance_id: int) -> set[str]:
@@ -172,7 +205,7 @@ class TorrentQueries(StoreBase):
     async def query_torrents(self, f: Filter) -> TorrentPage:
         """The main read: filter, sort, keyset-paginate."""
         page = TorrentPage(revision=self.revision)
-        column, desc, sort_name = f.resolve_sort()
+        column, desc, _ = f.resolve_sort()
         where_sql, args = f.where()
 
         page.total = int(
@@ -180,7 +213,9 @@ class TorrentQueries(StoreBase):
         )
 
         limit = f.effective_limit()
-        sql = TORRENT_SELECT + where_sql
+        # The sort value as the database saw it goes in the cursor: a live
+        # column may move on before the row is read here.
+        sql = f"{TORRENT_COLUMNS}, {column} {_TORRENT_JOINS}{where_sql}"
         params = list(args)
 
         if f.cursor:
@@ -203,16 +238,15 @@ class TorrentQueries(StoreBase):
         params.append(limit + 1)
 
         rows = await self.fetch_all(sql, params)
-        page.items = [scan_torrent(row) for row in rows]
+        page.items = [self._with_live(scan_torrent(row)) for row in rows]
 
         if len(page.items) > limit:
             page.items = page.items[:limit]
-            last = page.items[-1]
+            last, value = page.items[-1], rows[limit - 1][-1]
             page.next_cursor = encode_cursor(
-                Cursor(value=f.sort_value(last), instance=last.instance, hash=last.hash)
+                Cursor(value="" if value is None else value, instance=last.instance, hash=last.hash)
             )
         await self._attach_cross_seed(page.items)
-        _ = sort_name
         return page
 
     async def _attach_cross_seed(self, items: list[Torrent]) -> None:
@@ -250,7 +284,7 @@ class TorrentQueries(StoreBase):
         )
         if row is None:
             raise NotFoundError(f"no torrent {ref.hash} on instance {ref.instance}")
-        torrent = scan_torrent(row)
+        torrent = self._with_live(scan_torrent(row))
         torrent.cross_seed_count = int(
             await self.fetch_value(
                 "SELECT COUNT(*) FROM torrents WHERE infohash = ?", (torrent.hash,), default=0
@@ -272,7 +306,7 @@ class TorrentQueries(StoreBase):
             + f" WHERE t.instance_id = ? AND t.infohash IN ({placeholders(len(hashes))})",
             [instance_id, *hashes],
         )
-        items = [scan_torrent(row) for row in rows]
+        items = [self._with_live(scan_torrent(row)) for row in rows]
         await self._attach_cross_seed(items)
         return items
 
@@ -328,14 +362,15 @@ class TorrentQueries(StoreBase):
         if size <= 0:
             return []
         rows = await self.fetch_all(TORRENT_SELECT + " WHERE t.size = ?", (size,))
-        return [scan_torrent(row) for row in rows]
+        return [self._with_live(scan_torrent(row)) for row in rows]
 
     async def distinct_values(self, column: str) -> list[str]:
         """Distinct categories or save paths, for the filter bar's pickers."""
         if column not in ("category", "save_path", "state"):
             raise NotFoundError(f"not a facetable column: {column}")
+        value = live_sql(column) if column == "state" else column
         rows = await self.fetch_all(
-            f"SELECT DISTINCT {column} FROM torrents WHERE {column} != '' ORDER BY {column}"
+            f"SELECT DISTINCT {value} FROM torrents t WHERE {column} != '' ORDER BY 1"
         )
         return [row[0] for row in rows]
 

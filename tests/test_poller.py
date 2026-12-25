@@ -673,3 +673,25 @@ async def test_hurrying_never_slows_an_instance_down(
     worker.instance = worker.instance.model_copy(update={"poll_interval": 1})
     running.hurry(worker.instance.id)
     assert await polls(running, 1.3) == 2
+
+
+async def test_an_instance_replaced_under_the_same_id_starts_over(
+    running: Poller, store: Store, clock_apart: None
+) -> None:
+    """Removed and added again between two looks: SQLite reuses the id, and
+    the view held is of the other one."""
+    before = next(iter(running._workers.values()))[0]
+    await store.delete_instance(before.instance.id)
+    again = await store.create_instance(Instance(name="other", base_url="http://qb.test:8080"))
+    assert again.id == before.instance.id
+    await store.list_instances()  # a page, before the old worker's last word
+    await store.upsert_torrents(again.id, [Torrent(hash="old")])
+    await running._reconcile()
+    assert next(iter(running._workers.values()))[0] is not before
+    assert "old" not in store._live.get(again.id, {})
+
+
+@pytest.fixture
+def clock_apart(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rows created by the test are a minute younger than the fixture's."""
+    monkeypatch.setattr("tm.store.instances.now", lambda: int(time.time()) + 60)

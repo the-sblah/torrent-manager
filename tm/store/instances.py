@@ -15,11 +15,13 @@ from tm.store.base import (
     is_unique_violation,
     now,
 )
+from tm.store.deferred import live_sql
 
 __all__ = ["InstanceQueries"]
 
 INSTANCE_COLS = """id, name, base_url, username, password_enc, enabled, poll_interval_s,
-    allowed_paths, tls_skip_verify, state, last_error, last_ok_at, api_version, app_version"""
+    allowed_paths, tls_skip_verify, state, last_error, last_ok_at, api_version, app_version,
+    created_at"""
 
 
 class InstanceQueries(StoreBase):
@@ -45,6 +47,7 @@ class InstanceQueries(StoreBase):
             last_ok_at=row[11] or 0,
             api_version=row[12] or "",
             app_version=row[13] or "",
+            created_at=row[14],
         )
         try:
             instance.allowed_paths = json.loads(row[7]) or []
@@ -59,20 +62,23 @@ class InstanceQueries(StoreBase):
                 instance.undecryptable = True
         return instance
 
-    async def list_instances(self) -> list[Instance]:
-        """Every instance with its live aggregates."""
+    async def list_instances(self, *, totals: bool = True) -> list[Instance]:
+        """Every instance, with its live aggregates unless told not to."""
         rows = await self.fetch_all(f"SELECT {INSTANCE_COLS} FROM instances ORDER BY name")
         instances = [self._scan_instance(row) for row in rows]
-        await self._attach_instance_totals(instances)
+        self._note_instances({i.id: i.created_at for i in instances})
+        if totals:
+            await self._attach_instance_totals(instances)
         return instances
 
     async def _attach_instance_totals(self, instances: list[Instance]) -> None:
         if not instances:
             return
         rows = await self.fetch_all(
-            """SELECT instance_id, COUNT(*), COALESCE(SUM(size),0),
-                      COALESCE(SUM(up_speed),0), COALESCE(SUM(dl_speed),0)
-               FROM torrents GROUP BY instance_id"""
+            f"""SELECT instance_id, COUNT(*), COALESCE(SUM(size),0),
+                      COALESCE(SUM({live_sql("up_speed")}),0),
+                      COALESCE(SUM({live_sql("dl_speed")}),0)
+               FROM torrents t GROUP BY instance_id"""
         )
         totals = {row[0]: (row[1], row[2], row[3], row[4]) for row in rows}
         for instance in instances:
@@ -242,6 +248,7 @@ class InstanceQueries(StoreBase):
             cursor = await conn.execute("DELETE FROM instances WHERE id = ?", (instance_id,))
             if cursor.rowcount == 0:
                 raise NotFoundError(f"no instance {instance_id}")
+        self.forget_held(instance_id)
         self.bump_revision()
 
     async def mark_instance_stale(self, instance_id: int, stale: bool) -> None:
@@ -250,6 +257,8 @@ class InstanceQueries(StoreBase):
         The UI dims rows instead of hiding them: "I cannot see it" and "it
         is gone" must not look the same.
         """
+        if stale:
+            self._write_next_reports(instance_id)
         affected = await self.execute(
             "UPDATE torrents SET stale = ? WHERE instance_id = ? AND stale != ?",
             (stale, instance_id, stale),

@@ -392,6 +392,11 @@ from `torrents` immediately but its `audit_log` rows and `torrent_samples` survi
 "what happened to that release" remains answerable. `torrent_samples` for a gone torrent
 are pruned after the retention window like any other.
 
+**The speeds, transferred bytes, ratio, progress and `state` in `torrents` may be five
+minutes old, the ETA and seeding time an hour.** The running server holds the newest in
+memory to spare the disk, and its own reads include them. `state_group` is always current.
+See [architecture.md](architecture.md#what-waits-before-it-is-written).
+
 **Primary tracker attribution is cached, not joined at query time.** `torrents.tracker_id`
 is resolved once (announce host → `tracker_hosts` → tracker) and stored, because sorting
 and filtering 100k rows by tracker must not require a per-row URL parse.

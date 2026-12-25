@@ -151,6 +151,9 @@ class Instance(APIModel):
     api_version: str = omit_empty("")
     app_version: str = omit_empty("")
 
+    # Tells an instance from a later one that was given the same id.
+    created_at: int = Field(default=0, exclude=True)
+
     # Aggregates, filled by list queries.
     torrents: int = 0
     size_bytes: int = 0

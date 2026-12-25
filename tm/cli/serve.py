@@ -34,6 +34,12 @@ from tm.sse import Hub
 from tm.store import Store
 from tm.upload import Service as UploadService
 
+#: How long a thread that computes keeps another one waiting, in seconds.
+#: SQLite calls Python back for each row that has a live column (see
+#: :mod:`tm.store.deferred`). While a thread parses release names, every one
+#: of those calls would wait for the default of 5 ms.
+SWITCH_INTERVAL = 0.0001
+
 
 def _periodic_sync(indexer: IndexerService, cfg: Config) -> Callable[[], Coroutine[Any, Any, None]]:
     """Re-sync Prowlarr on a slow cadence.
@@ -135,6 +141,7 @@ def serve(
     log = get("serve")
     metrics.set_build_info(__version__, build_revision(), sys.version.split()[0])
     metrics.mark_started()
+    sys.setswitchinterval(SWITCH_INTERVAL)
 
     async def run() -> None:
         store, key_source = await _open_store(cfg)
