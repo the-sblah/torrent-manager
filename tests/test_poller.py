@@ -427,6 +427,29 @@ async def test_the_first_poll_samples_and_attributes_just_after_boot(
     assert await store.samples(TorrentRef(instance=instance_id, hash="aaaa1111"), 0)
 
 
+@pytest.mark.parametrize("interval", [3.05, 240])  # polls take time too
+async def test_every_history_bucket_gets_a_sample(
+    polling: Poller, store: Store, monkeypatch: pytest.MonkeyPatch, interval: float
+) -> None:
+    from tm.models import TorrentRef
+
+    clock = SimpleNamespace(now=1_767_571_200.0 + 290)
+    fake_time = SimpleNamespace(
+        monotonic=lambda: clock.now, time=lambda: clock.now, perf_counter=time.perf_counter
+    )
+    monkeypatch.setattr("tm.poller.poller.time", fake_time)
+    monkeypatch.setattr("tm.store.base.time", fake_time)
+    worker = await worker_for(polling)
+    polled = []
+    for _ in range(int(3600 / interval)):
+        polled.append(int(clock.now))
+        await worker.poll()
+        clock.now += interval
+    instance_id = (await store.list_instances())[0].id
+    samples = await store.samples(TorrentRef(instance=instance_id, hash="aaaa1111"), 0)
+    assert [s.bucket for s in samples] == sorted({at // 300 * 300 for at in polled})
+
+
 # ── Reconciliation ───────────────────────────────────────────────────────
 
 

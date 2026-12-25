@@ -32,7 +32,7 @@ from tm.qbit import Pool as ClientPool
 from tm.qbit.view import FIELD_MAP, View
 from tm.qbit.view import Torrent as ViewTorrent
 from tm.sse import EVENT_INSTANCE, Change, Hub
-from tm.store import Store, host_from_announce
+from tm.store import SAMPLE_BUCKET, Store, host_from_announce
 
 __all__ = ["Poller"]
 
@@ -43,9 +43,6 @@ ATTRIBUTION_BATCH = 40
 
 #: How often the pool reconciles its workers with the database.
 RECONCILE_INTERVAL = 15.0
-
-#: How often history samples are written, matching the sample bucket.
-SAMPLE_INTERVAL = 300.0
 
 
 def to_model(view_torrent: ViewTorrent) -> Torrent:
@@ -101,10 +98,10 @@ class _Worker:
         self._log = tm_logging.get("poller").bind(instance=instance.id, instance_name=instance.name)
         self.backoff = 0.0
         self.failures = 0
-        # Never yet: the monotonic clock counts from boot, so 0 would hold
-        # both back on a machine up for less than their interval.
-        self.last_sample = -math.inf
+        # Never yet: the monotonic clock counts from boot, so 0 would hold it
+        # back on a machine up for less than the interval.
         self.last_tracker = -math.inf
+        self.sampled_bucket = -1
         self.stale = False
 
     def update(self, instance: Instance) -> None:
@@ -247,8 +244,11 @@ class _Worker:
                 raise
             except Exception as err:
                 self._log.warning("refreshing tracker attribution", error=str(err))
-        if now - self.last_sample >= SAMPLE_INTERVAL:
-            self.last_sample = now
+        # By the clock that files the samples: five minutes after the last one
+        # is now and then two buckets further.
+        bucket = int(time.time()) // SAMPLE_BUCKET
+        if bucket != self.sampled_bucket:
+            self.sampled_bucket = bucket
             try:
                 await self.poller.store.write_samples(
                     self.instance.id, [to_model(t) for t in self.view.all()]
