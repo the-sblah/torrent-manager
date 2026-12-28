@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 import tm
 
 
 @pytest.fixture(autouse=True)
-def _fresh() -> None:
+def _fresh(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    # A release build stamps its version before running the tests: start
+    # each one from the checkout's placeholder, whatever the tree holds.
+    monkeypatch.setattr(tm, "__version__", tm._PLACEHOLDER)
+    tm.version.cache_clear()
+    yield
+    # And leave no answer cached from a patched state for later tests.
     tm.version.cache_clear()
 
 
